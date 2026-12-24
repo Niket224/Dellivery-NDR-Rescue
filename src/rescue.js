@@ -1,0 +1,134 @@
+import { HOUR } from './models.js';
+import { decide, isStop } from './rules.js';
+import { confirmation, opening, say } from './templates.js';
+import { createTmsClient, outcomeKey, TmsError } from './tms/client.js';
+
+const terminal = new Set(['resolved','optedOut','closed','handoff']);
+const replies = text => text ? [{text}] : [];
+
+// Each HTTP request waits for earlier turns, including their write-backs.
+// Mongo version checks also reject stale commits from overlapping processes.
+export function rescue(store, { client = key => createTmsClient({key}), now = Date.now } = {}) {
+  const turns = new Map();
+  function serial(id,work) {
+    const previous = turns.get(id) ?? Promise.resolve();
+    const task = previous.catch(() => {}).then(work);
+    turns.set(id,task);
+    return task.finally(() => { if (turns.get(id) === task) turns.delete(id); });
+  }
+
+  async function start(awb,key) {
+    for await (const page of client(key).ndrPages({awb})) {
+      const row = page.data.find(r => r.awb === awb);
+      if (!row) continue;
+      const [c] = await store.startPage([row],key,new Date(now()),'eval');
+      if (!c) return null;
+      const silent = terminal.has(c.state) || await store.suppressed(c);
+      return {conversation_id:c._id,messages:replies(silent ? null : opening(c))};
+    }
+    return null;
+  }
+
+  async function dispatch(c) {
+    const o = await store.pending(c._id);
+    if (!o) return [];
+    if (o.awb !== c.awb || o.ndr_id !== c.ndr_id || o._id !== outcomeKey(c.awb,c.ndr_id,o.action)) {
+      throw new Error('Outcome binding mismatch');
+    }
+    const opt = o.action === 'opt-out';
+    const suppressed = !opt && await store.suppressed(c);
+    const payload = store.payload(o);
+    const tms = client(store.token(c)).forNdr(o);
+    let status = 'done';
+    try {
+      if (suppressed) status = 'cancelled';
+      else if (opt) await tms.optOut();
+      else if (o.action === 'reattempt') await tms.reattempt(payload);
+      else if (o.action === 'address') await tms.correctAddress(payload);
+      else if (o.action === 'payment-mode') await tms.switchToPrepaid();
+      else if (o.action === 'rto') await tms.markRto(payload.reason);
+      else throw new Error('Invalid outcome');
+    } catch (error) {
+      const transient = error instanceof TmsError && (!error.status || error.status === 429 || error.status >= 500);
+      status = transient && o.attempts < 2 ? 'pending' : 'failed';
+    }
+    const at = new Date(now());
+    const silent = opt || suppressed || await store.suppressed(c);
+    c.state = silent ? 'optedOut' : status === 'done' ? 'resolved' : status === 'pending' ? 'writing' : 'handoff';
+    c.needsOps = status === 'failed';
+    const text = opt && !c.stopAcknowledged ? say(c,'stopped') :
+      silent || status === 'pending' ? null : say(c,c.state);
+    if (opt) c.stopAcknowledged = true;
+    await store.save(c,at,{text,type:'write_'+status,completion:{
+      id:o._id,status,retryAt:new Date(+at + 60000 * (o.attempts+1)),
+    }});
+    if (status === 'pending' && !opt) throw new TmsError(503);
+    return replies(text);
+  }
+
+  function turn(id,input) {
+    return serial(id,async () => {
+      const c = await store.load(id);
+      if (!c) return null;
+      if (c.state === 'optedOut' || await store.suppressed(c)) return [];
+      const stop = isStop(input);
+      if (!stop && (terminal.has(c.state) || c.takenOver)) return [];
+      if (c.state === 'writing' && !stop) return dispatch(c);
+      const at = new Date(now());
+      const result = await decide(c,input,+at,client(store.token(c)));
+      c.due = new Date(+at + HOUR);
+      if (result.write) {
+        c.state = stop ? 'optedOut' : 'writing';
+        delete c.draft;
+      }
+      await store.save(c,at,{input,...result,type:result.write ? 'confirmed_'+result.write.action : c.state});
+      if (!result.write) return replies(result.text);
+      return dispatch(await store.load(id));
+    });
+  }
+
+  async function tick() {
+    const at = new Date(now());
+    const jobs = (await store.retries(at)).map(id => () => serial(id,async () => {
+      const o = await store.pending(id);
+      if (o && o.retryAt <= at) await dispatch(await store.load(id));
+    }));
+    for (const id of await store.due(at)) {
+      jobs.push(() => serial(id,async () => {
+        const c = await store.load(id);
+        if (!c || c.takenOver || terminal.has(c.state) || c.state === 'writing' || c.due > at) return;
+        if (await store.suppressed(c)) {
+          c.state = 'optedOut';
+          return store.save(c,at,{type:'suppressed'});
+        }
+        if (c.reminded) {
+          c.state = 'handoff';
+          return store.save(c,at,{type:'no_reply_handoff'});
+        }
+        c.reminded = true;
+        c.due = new Date(+at + HOUR);
+        const prompt = c.state === 'confirming' ? confirmation(c,c.draft) : opening(c);
+        await store.save(c,at,{type:'reminder',text:say(c,'reminder')+' '+prompt});
+      }));
+    }
+    // A whole seed batch may become due together. Bound the transaction load.
+    let failed = false;
+    for (let i = 0; i < jobs.length; i += 12) {
+      const batch = await Promise.allSettled(jobs.slice(i,i+12).map(run => run()));
+      if (batch.some(r => r.status === 'rejected')) failed = true;
+    }
+    if (failed) throw new Error('Some jobs require retry');
+  }
+
+  let scan;
+  function poll(key) {
+    if (scan) return scan;
+    scan = (async () => {
+      for await (const page of client(key).ndrPages()) {
+        await store.startPage(page.data,key,new Date(now()),'inbox');
+      }
+    })().finally(() => { scan = null; });
+    return scan;
+  }
+  return {start,turn,tick,poll};
+}

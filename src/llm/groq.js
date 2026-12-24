@@ -12,7 +12,7 @@ const vocabulary = new Set(`
   ஆம் இல்லை வேண்டாம் இன்று நாளை மறுநாள் காலை மதியம் மாலை முகவரி தவறு மாற்றவும் பணம் நிறுத்து
 `.trim().split(/\s+/u));
 
-function mask(text) {
+export function mask(text) {
   if (typeof text !== 'string' || text.length > 2000) return '';
   const tokens = text.normalize('NFC').toLowerCase().match(/[\p{L}\p{M}\p{N}']+/gu) ?? [];
   return tokens.map(t => vocabulary.has(t) ? t : '[MASK]').join(' ');

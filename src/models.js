@@ -1,0 +1,159 @@
+import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { outcomeKey } from './tms/client.js';
+import { opening } from './templates.js';
+import { mask } from './llm/groq.js';
+
+export const HOUR = 3600000;
+export function vault(hex) {
+  if (!/^[0-9a-f]{64}$/i.test(hex)) throw new Error('Missing or invalid DATA_KEY');
+  const key = Buffer.from(hex, 'hex');
+  return {
+    hash(value) { return createHmac('sha256', key).update(value).digest('hex'); },
+    seal(value, binding) {
+      const iv = randomBytes(12);
+      const cipher = createCipheriv('aes-256-gcm', key, iv);
+      cipher.setAAD(Buffer.from(binding));
+      const body = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]);
+      return Buffer.concat([iv, cipher.getAuthTag(), body]).toString('base64');
+    },
+    open(value, binding) {
+      const bytes = Buffer.from(value, 'base64');
+      const decipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0,12));
+      decipher.setAAD(Buffer.from(binding));
+      decipher.setAuthTag(bytes.subarray(12,28));
+      return JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString());
+    },
+  };
+}
+
+export async function models(db, secret) {
+  const box = vault(secret);
+  const shipments = db.collection('shipments');
+  const conversations = db.collection('conversations');
+  const messages = db.collection('messages');
+  const outcomes = db.collection('outcomes');
+  const timeline = db.collection('timelineEvents');
+  const optOuts = db.collection('optOuts');
+  await Promise.all([
+    shipments.createIndex({tenant:1,awb:1},{unique:true}),
+    conversations.createIndex({tenant:1,awb:1,ndr_id:1},{unique:true}),
+    conversations.createIndex({tenant:1,ndr_id:1}),
+    conversations.createIndex({state:1,due:1}),
+    messages.createIndex({conversation:1,at:1}),
+    outcomes.createIndex({status:1,retryAt:1}),
+    outcomes.createIndex({conversation:1,status:1}),
+    timeline.createIndex({tenant:1,awb:1,at:1}),
+    optOuts.createIndex({tenant:1,phoneHash:1},{unique:true}),
+  ]);
+  const transaction = fn => db.client.withSession(session =>
+    session.withTransaction(() => fn({session}), {writeConcern:{w:'majority'}}));
+  const event = (c,type,at) => ({conversation:c._id, tenant:c.tenant, awb:c.awb, type, at});
+  function message(c,sender,text,at) {
+    const id = randomUUID();
+    return { _id:id, conversation:c._id, sender, at, maskedText:mask(text), body:box.seal(text,id) };
+  }
+  const identity = c => ({tenant:c.tenant,phoneHash:c.phoneHash});
+  const encoded = c => {
+    const { draft, city, ...safe } = c;
+    return {...safe, private:box.seal({draft,city},c._id)};
+  };
+  const decode = c => c && Object.assign(c,box.open(c.private,c._id));
+  const load = async id => decode(await conversations.findOne({_id:id}));
+  const suppressed = async c => !!await optOuts.findOne(identity(c));
+
+  // A single transaction per page avoids a database round trip per shipment.
+  async function startPage(rows,key,at,source) {
+    const tenant = box.hash(key);
+    const ids = rows.map(r => r.ndr_id);
+    return transaction(async opts => {
+      const known = await conversations.find({tenant,ndr_id:{$in:ids}},
+        source === 'inbox' ? {...opts,projection:{ndr_id:1}} : opts).toArray();
+      const seen = new Set(known.map(c => c.ndr_id));
+      const fresh = [];
+      for (const row of rows) {
+        if (seen.has(row.ndr_id) || row.payment_mode?.toLowerCase() !== 'cod') continue;
+        seen.add(row.ndr_id);
+        const phone = String(row.customer?.phone ?? '').replace(/\D/g,'').slice(-10);
+        const attemptedAt = new Date(row.attempted_at);
+        if (!phone || !row.awb || !row.ndr_id || !Number.isFinite(+attemptedAt)) continue;
+        const id = randomUUID();
+        fresh.push({ _id:id, tenant, awb:row.awb, ndr_id:row.ndr_id, source, version:0,
+          phoneHash:box.hash(phone), token:box.seal(key,'token:'+id),
+          language:row.customer.preferred_language || 'en', reason:row.reason_code,
+          city:row.address?.city, brand:row.brand, state:'collecting', createdAt:at,
+          attemptedAt, deadline:new Date(+attemptedAt + HOUR/2), due:new Date(+at + HOUR),
+          reminded:false, takenOver:false });
+      }
+      if (!fresh.length) return source === 'inbox' ? [] : known.map(decode);
+      const blocked = new Set(await optOuts.distinct('phoneHash',
+        {tenant,phoneHash:{$in:fresh.map(c=>c.phoneHash)}},opts));
+      const history = [], inbox = [];
+      for (const c of fresh) {
+        history.push(event(c,'ndr_received',at));
+        if (blocked.has(c.phoneHash)) {
+          c.state = 'optedOut';
+          history.push(event(c,'suppressed',at));
+        } else {
+          c.firstContactAt = at;
+          c.late = at > c.deadline;
+          inbox.push(message(c,'agent',opening(c),at));
+          history.push(event(c,c.late ? 'opening_late' : 'opening',at));
+        }
+      }
+      await shipments.bulkWrite(fresh.map(c => ({updateOne:{
+        filter:{tenant,awb:c.awb},update:{$set:{brand:c.brand,reason:c.reason,attemptedAt:c.attemptedAt,
+          ndr_id:c.ndr_id,status:c.state}},upsert:true,
+      }})),opts);
+      await conversations.insertMany(fresh.map(encoded),opts);
+      if (inbox.length) await messages.insertMany(inbox,opts);
+      await timeline.insertMany(history,opts);
+      return source === 'inbox' ? fresh : [...known.map(decode),...fresh];
+    });
+  }
+
+  // Compare-and-swap the conversation and append messages, timeline and the
+  // immutable write intent together. No network side effects inside a transaction.
+  async function save(c,at,{input,text,type,write,completion} = {}) {
+    return transaction(async opts => {
+      const changed = await conversations.replaceOne({_id:c._id,version:c.version},
+        encoded({...c,version:c.version+1}),opts);
+      if (!changed.matchedCount) throw new Error('Stale conversation');
+      const history = [];
+      if (input) {
+        await messages.insertOne(message(c,'customer',input,at),opts);
+        history.push(event(c,'customer_message',at));
+      }
+      if (write) {
+        const id = outcomeKey(c.awb,c.ndr_id,write.action);
+        const sealed = box.seal(write.payload,id);
+        // _id is the exact TMS key. A second insert cannot replace the first payload.
+        await outcomes.insertOne({_id:id,conversation:c._id,awb:c.awb,ndr_id:c.ndr_id,
+          action:write.action, confirmedAt:at, payload:sealed,status:'pending',retryAt:at,attempts:0},opts);
+        if (write.action === 'opt-out') {
+          await outcomes.updateMany({conversation:c._id,status:'pending',action:{$ne:'opt-out'}},
+            {$set:{status:'cancelled',updatedAt:at}},opts);
+          await optOuts.updateOne(identity(c),{$setOnInsert:{at}}, {...opts,upsert:true});
+        }
+      }
+      if (completion) {
+        const result = await outcomes.updateOne({_id:completion.id,status:'pending'},
+          {$set:{status:completion.status,retryAt:completion.retryAt,updatedAt:at},$inc:{attempts:1}},opts);
+        if (!result.matchedCount) throw new Error('Outcome already completed');
+      }
+      history.push(event(c,type ?? c.state,at));
+      if (text) {
+        await messages.insertOne(message(c,'agent',text,at),opts);
+        history.push(event(c,'agent_message',at));
+      }
+      await timeline.insertMany(history,opts);
+      await shipments.updateOne({tenant:c.tenant,awb:c.awb,ndr_id:c.ndr_id},{$set:{status:c.state}},opts);
+    });
+  }
+  return { startPage,load,save,suppressed,
+    token:c => box.open(c.token,'token:'+c._id),
+    payload:o => box.open(o.payload,o._id),
+    pending:id => outcomes.findOne({conversation:id,status:'pending'}),
+    retries:at => outcomes.distinct('conversation',{status:'pending',retryAt:{$lte:at}}),
+    due:at => conversations.distinct('_id',{state:{$in:['collecting','confirming']},due:{$lte:at}}),
+  };
+}

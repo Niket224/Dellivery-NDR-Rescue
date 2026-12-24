@@ -11,7 +11,7 @@ export function outcomeKey(awb, ndrId, action) {
 const DAY = 86_400_000;
 const IST = 330 * 60_000;
 
-function validateSlot(date, slot, now) {
+export function validateSlot(date, slot, now) {
   const today = Math.floor((now + IST) / DAY) * DAY;
   const target = new Date(date + 'T00:00:00Z');
   if (!Number.isFinite(+target) || target.toISOString().slice(0, 10) !== date ||

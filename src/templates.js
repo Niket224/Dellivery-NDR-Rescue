@@ -1,0 +1,45 @@
+const languages = ['en', 'hinglish', 'hi', 'ta'];
+const lines = {
+  CUSTOMER_NOT_REACHABLE: ['We missed you.','Aapse contact nahi hua.','आपसे संपर्क नहीं हुआ।','உங்களைத் தொடர்பு கொள்ள முடியவில்லை.'],
+  FUTURE_DELIVERY_REQUESTED: ['You requested a later delivery.','Aapne baad mein delivery maangi thi.','आपने बाद में डिलीवरी मांगी थी।','பின்னர் டெலிவரி செய்யக் கேட்டீர்கள்.'],
+  ADDRESS_ISSUE: ['We could not find the address.','Address nahi mila.','पता नहीं मिला।','முகவரி கிடைக்கவில்லை.'],
+  COD_NOT_READY: ['Cash was not ready. Switch to online payment or choose another delivery time?','Cash ready nahi tha. Online pay karna hai ya naya slot chahiye?','नकद तैयार नहीं था। ऑनलाइन भुगतान करेंगे या नया समय चुनेंगे?','பணம் தயாராக இல்லை. இணையத்தில் செலுத்தலாமா அல்லது வேறு நேரம் வேண்டுமா?'],
+  CUSTOMER_REFUSED: ['Delivery was declined. Would you like a return or another attempt?','Delivery mana ki thi. Return karna hai ya phir se bhejein?','डिलीवरी मना की गई थी। वापस भेजें या फिर से डिलीवरी करें?','டெலிவரி மறுக்கப்பட்டது. திருப்பி அனுப்பவா அல்லது மீண்டும் முயற்சிக்கவா?'],
+  slot: ['Choose a day from today through the next 3 days, except Sunday, and morning, afternoon or evening.','Aaj se agle 3 din tak, Sunday chhodkar, din aur subah, dopahar ya shaam batayein.','आज से अगले ३ दिनों तक, रविवार छोड़कर, दिन और सुबह, दोपहर या शाम बताएं।','இன்று முதல் அடுத்த 3 நாட்களுக்குள் ஞாயிறு தவிர ஒரு நாளையும் காலை, மதியம் அல்லது மாலையையும் தெரிவிக்கவும்.'],
+  address: ['Send house number and street, landmark, pincode (separate with commas).','Ghar number aur gali, landmark, pincode comma se alag bhejein.','मकान नंबर और गली, पहचान का स्थान, पिनकोड अल्पविराम से अलग करके भेजें।','வீட்டு எண் மற்றும் தெரு, அடையாளம், அஞ்சல் குறியீடு ஆகியவற்றைக் காற்புள்ளியால் பிரித்து அனுப்பவும்.'],
+  pin: ['Please send a serviceable six-digit pincode.','Serviceable 6 digit pincode bhejein.','कृपया सेवा वाला छह अंकों का पिनकोड भेजें।','சேவை உள்ள ஆறு இலக்க அஞ்சல் குறியீட்டை அனுப்பவும்.'],
+  confirm: ['Please confirm (yes/no):','Confirm karein (haan/nahi):','पुष्टि करें (हाँ/नहीं):','உறுதிப்படுத்தவும் (ஆம்/இல்லை):'],
+  morning: ['morning','subah','सुबह','காலை'],
+  afternoon: ['afternoon','dopahar','दोपहर','மதியம்'],
+  evening: ['evening','shaam','शाम','மாலை'],
+  'payment-mode': ['Switch to prepaid','Online payment','ऑनलाइन भुगतान','இணைய வழி கட்டணம்'],
+  rto: ['Return to sender','Parcel wapas bhejein','पार्सल वापस भेजें','பார்சலைத் திருப்பி அனுப்பவும்'],
+  reminder: ['Reminder:','Yaad dilane ke liye:','अनुस्मारक:','நினைவூட்டல்:'],
+  redirect: ['I can help with delivery only. Try again or request an agent.','Sirf delivery mein madad kar sakte hain. Phir batayein ya agent maangein.','मैं केवल डिलीवरी में मदद कर सकता हूँ। फिर बताएं या प्रतिनिधि मांगें।','டெலிவரிக்கு மட்டும் உதவ முடியும். மீண்டும் கூறவும் அல்லது உதவியாளரைக் கேட்கவும்.'],
+  terms: ['I cannot offer that. Retry delivery or return?','Yeh offer nahi kar sakte. Delivery phir se ya return?','यह ऑफ़र नहीं दे सकते। दोबारा डिलीवरी या वापसी?','அந்தச் சலுகை வழங்க முடியாது. மீண்டும் டெலிவரியா அல்லது திருப்பி அனுப்பவா?'],
+  closed: ['I’ll close this chat. For help, contact the delivery desk through your order page.','Chat band kar rahe hain. Help ke liye order page se delivery team ko contact karein.','चैट समाप्त कर रहे हैं। सहायता के लिए ऑर्डर पेज पर डिलीवरी टीम से संपर्क करें।','உரையாடலை முடிக்கிறோம். உதவிக்கு ஆர்டர் பக்கத்தில் டெலிவரி குழுவைத் தொடர்புகொள்ளவும்.'],
+  handoff: ['Our delivery team will review this.','Delivery team isse check karegi.','डिलीवरी टीम इसकी जाँच करेगी।','டெலிவரி குழு இதைப் பரிசீலிக்கும்.'],
+  stopped: ['You have opted out. No further messages.','Ab aur messages nahi aayenge.','अब और संदेश नहीं आएंगे।','இனி செய்திகள் அனுப்பப்படாது.'],
+  resolved: ['Your delivery request has been recorded. Thank you.','Aapki request darj ho gayi hai. Dhanyavaad.','आपका अनुरोध दर्ज हो गया है। धन्यवाद।','உங்கள் கோரிக்கை பதிவாகிவிட்டது. நன்றி.'],
+};
+
+export function say(c, key) {
+  return lines[key][Math.max(0, languages.indexOf(c.language))];
+}
+
+export function opening(c) {
+  const intro = say(c, c.reason);
+  if (c.reason === 'ADDRESS_ISSUE') return intro + ' ' + say(c, 'address');
+  if (['CUSTOMER_NOT_REACHABLE','FUTURE_DELIVERY_REQUESTED'].includes(c.reason)) {
+    return intro + ' ' + say(c, 'slot');
+  }
+  return intro;
+}
+
+export function confirmation(c, { action, payload: p }) {
+  let detail;
+  if (action === 'reattempt') detail = p.date + ' ' + say(c, p.slot);
+  else if (action === 'address') detail = [p.line1, p.landmark, p.city, p.pincode].join(', ');
+  else detail = say(c, action);
+  return say(c, 'confirm') + ' ' + detail;
+}

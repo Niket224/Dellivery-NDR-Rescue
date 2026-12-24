@@ -77,6 +77,13 @@ test('pending writes precede queued reads; concurrent calls share the limit', as
   assert.equal(calls[30].time, 60_000);
 });
 
+test('sustained writes cannot starve a queued poll',async()=>{
+  const { client,calls } = harness();
+  await Promise.all([client.getShipment('A'),client.getShipment('B'),
+    ...Array.from({length:12},(_,i)=>client.optOut('C'+i,'k'+i))]);
+  assert.equal(calls[5].url.pathname,'/v1/shipments/B');
+});
+
 test('429 blocks other jobs too, supporting seconds and HTTP dates', async () => {
   const { client, calls } = harness(n => n > 2 ? Response.json({}) :
     new Response(null, { status: 429, headers: {

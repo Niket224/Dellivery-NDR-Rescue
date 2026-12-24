@@ -13,6 +13,7 @@ export class RequestQueue {
   #starts = [];
   #blockedUntil = 0;
   #running = false;
+  #consecutiveWrites = 0;
 
   constructor(now = Date.now, wait = sleep) {
     this.now = now;
@@ -42,7 +43,10 @@ export class RequestQueue {
         await this.wait(Math.min(delay, 2_147_483_647));
         continue; // Choose the next job after waiting so writes can jump ahead.
       }
-      const job = this.#writes.shift() ?? this.#reads.shift();
+      // Reserve progress for polling even under sustained write traffic.
+      const write = this.#writes.length && (!this.#reads.length || this.#consecutiveWrites < 4);
+      const job = write ? this.#writes.shift() : this.#reads.shift();
+      this.#consecutiveWrites = write ? this.#consecutiveWrites + 1 : 0;
       this.#starts.push(now);
       try {
         job.resolve(await job.run());
