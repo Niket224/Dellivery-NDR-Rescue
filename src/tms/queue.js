@@ -1,0 +1,55 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+
+// One dispatcher per API key in this process. All attempts consume quota.
+const queues = new Map();
+export function queueFor(key) {
+  if (!queues.has(key)) queues.set(key, new RequestQueue());
+  return queues.get(key);
+}
+
+export class RequestQueue {
+  #reads = [];
+  #writes = [];
+  #starts = [];
+  #blockedUntil = 0;
+  #running = false;
+
+  constructor(now = Date.now, wait = sleep) {
+    this.now = now;
+    this.wait = wait;
+  }
+
+  pause(ms) {
+    this.#blockedUntil = Math.max(this.#blockedUntil, this.now() + ms);
+  }
+
+  submit(write, run) {
+    return new Promise((resolve, reject) => {
+      const jobs = write ? this.#writes : this.#reads;
+      jobs.push({ run, resolve, reject });
+      if (!this.#running) void this.#drain();
+    });
+  }
+
+  async #drain() {
+    this.#running = true;
+    while (this.#writes.length || this.#reads.length) {
+      const now = this.now();
+      while (this.#starts[0] <= now - 60_000) this.#starts.shift();
+      const quotaReset = this.#starts.length >= 30 ? this.#starts[0] + 60_000 : 0;
+      const delay = Math.max(this.#blockedUntil, quotaReset) - now;
+      if (delay > 0) {
+        await this.wait(Math.min(delay, 2_147_483_647));
+        continue; // Choose the next job after waiting so writes can jump ahead.
+      }
+      const job = this.#writes.shift() ?? this.#reads.shift();
+      this.#starts.push(now);
+      try {
+        job.resolve(await job.run());
+      } catch (error) {
+        job.reject(error);
+      }
+    }
+    this.#running = false;
+  }
+}

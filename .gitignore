@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+node_modules/
+coverage/
+docs/pilot/*.jsonl
+*.log
+.local/
+.env
+node_modules/
+AGENTS.md
+PRD.md
+docs/PRD.md
+docs/pilot/
+pilot/
