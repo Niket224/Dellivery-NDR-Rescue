@@ -8,7 +8,7 @@ const replies = text => text ? [{text}] : [];
 
 // Each HTTP request waits for earlier turns, including their write-backs.
 // Mongo version checks also reject stale commits from overlapping processes.
-export function rescue(store, { client = key => createTmsClient({key}), now = Date.now } = {}) {
+export function rescue(store, { client = key => createTmsClient({key}), now = Date.now, interpreter } = {}) {
   const turns = new Map();
   function serial(id,work) {
     const previous = turns.get(id) ?? Promise.resolve();
@@ -75,7 +75,7 @@ export function rescue(store, { client = key => createTmsClient({key}), now = Da
       if (!stop && (terminal.has(c.state) || c.takenOver)) return [];
       if (c.state === 'writing' && !stop) return dispatch(c);
       const at = new Date(now());
-      const result = await decide(c,input,+at,client(store.token(c)));
+      const result = await decide(c,input,+at,client(store.token(c)),interpreter);
       c.due = new Date(+at + HOUR);
       if (result.write) {
         c.state = stop ? 'optedOut' : 'writing';

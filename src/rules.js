@@ -1,5 +1,6 @@
 import { validateSlot } from './tms/client.js';
 import { confirmation, opening, say } from './templates.js';
+import { mask } from './llm/groq.js';
 
 const weekdays = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
 const slots = {
@@ -35,7 +36,7 @@ function collectAddress(raw, prior, city) {
   const pin = raw.match(/(?<!\d)[1-9]\d{5}(?!\d)/)?.[0];
   const draft = { ...prior, city };
   if (pin) draft.pincode = pin;
-  if (parts.length && pin && parts.at(-1).includes(pin)) parts.pop();
+  if (parts.length && /\d{4,}/.test(parts.at(-1))) parts.pop();
   if (parts.length) {
     const landmark = parts.length > 1 ? parts.pop() : null;
     const line = parts.join(', ').split(/[.।]\s+/).at(-1)
@@ -47,7 +48,7 @@ function collectAddress(raw, prior, city) {
   return draft;
 }
 
-export async function decide(c, raw, now, tms) {
+export async function decide(c, raw, now, tms, interpreter) {
   const t = raw.normalize('NFC').trim().toLowerCase().replace(/[.!?,।]+$/u,'');
   if (/[\u0900-\u097f]/u.test(t)) c.language = 'hi';
   else if (/[\u0b80-\u0bff]/u.test(t)) c.language = 'ta';
@@ -69,7 +70,7 @@ export async function decide(c, raw, now, tms) {
     c.state = 'handoff';
     return reply('handoff');
   }
-  if (/refund|discount|free delivery|छूट|रिफंड|तள்ளுபடி|பணம் திரும்ப/.test(t)) {
+  if (/refund|discount|free delivery|छूट|रिफंड|தள்ளுபடி|பணம் திரும்ப/.test(t)) {
     c.state = 'collecting';
     delete c.draft;
     return reply('terms');
@@ -83,7 +84,7 @@ export async function decide(c, raw, now, tms) {
     return { write: c.draft };
   }
   if (yes) return {text:opening(c)};
-  if (/^(no|nope|nahi|नहीं|இல்லை)$/.test(t) && c.state === 'confirming') {
+  if (/^(no|nope|nahi|नहीं|இல்லை)$|changed my mind$|don't (?:cancel|return)|do not (?:cancel|return)|cancel mat|not (?:tomorrow|today|on sunday)|मत भेजो/.test(t)) {
     delete c.draft;
     c.state = 'collecting';
     return { text: opening(c) };
@@ -95,12 +96,35 @@ export async function decide(c, raw, now, tms) {
   if (/\b(prepaid|online|upi)\b|ऑनलाइन|ஆன்லைன்|ஆன்லைனில்/.test(t) && !/not online|no online|don't|नहीं करूंगा|not (?:pay|prepaid)|online nahi/.test(t)) {
     return propose('payment-mode', { mode: 'prepaid' });
   }
-  const date = dateOf(t,now);
+  let date = dateOf(t,now);
   const matches = Object.keys(slots).filter(k => slots[k].test(t));
   const old = c.draft;
   c.state = 'collecting';
   delete c.draft;
-  if (matches.length || date && !/score|match|मैच|மேட்ச்/.test(t)) {
+  if (/sunday|रविवार|ஞாயிறு/.test(t)) return reply('slot');
+  const addressTurn = c.reason === 'ADDRESS_ISSUE' || old?.action === 'address' || /address|पता|முகவரி/.test(t);
+  const unrelated = /score|match|मैच|மேட்ச்/.test(t);
+  if (unrelated) return reply('redirect');
+  const incomplete = !date || !matches.length;
+  const priorSlot = old?.action === 'reattempt' ? old.payload : {};
+  const canMerge = (date || priorSlot.date) && (matches.length || priorSlot.slot) && (date || matches.length);
+  const singleDetail = (date || matches.length) && !/\s/.test(t);
+  if (interpreter && !addressTurn && incomplete && !canMerge && !singleDetail) {
+    // Provider results can suggest a draft, never consent, opt-out or a write.
+    const hint = await interpreter.interpret(mask(raw));
+    if (hint.intent === 'handoff' || hint.intent === 'human') {
+      c.state = 'handoff';
+      return reply('handoff');
+    }
+    if (/not|don't|never|nahi|मत|नहीं|இல்லை/.test(t)) return reply('redirect');
+    if (hint.intent === 'prepaid') return propose('payment-mode',{mode:'prepaid'});
+    if (hint.intent === 'refusal') return propose('rto',{reason:'Customer confirmed refusal'});
+    if (hint.intent === 'address') return reply('address');
+    if (hint.intent !== 'reschedule') return reply('redirect');
+    if (!date && hint.day) date = dateOf(hint.day.replaceAll('_',' '),now);
+    if (!matches.length && hint.slot) matches.push(hint.slot);
+  }
+  if (matches.length || date) {
     if (matches.length > 1) return reply('slot');
     const prior = old?.action === 'reattempt' ? old.payload : {};
     const payload = { date: date ?? prior.date, slot: matches[0] ?? prior.slot, note: '' };
@@ -112,7 +136,7 @@ export async function decide(c, raw, now, tms) {
     catch { return reply('slot'); }
     return propose('reattempt',payload);
   }
-  if (c.reason === 'ADDRESS_ISSUE' || old?.action === 'address' || /address|पता|முகவரி/.test(t)) {
+  if (addressTurn) {
     const payload = collectAddress(raw, old?.action === 'address' ? old.payload : {}, c.city);
     c.draft = { action: 'address', payload };
     if (!payload.line1 || !payload.landmark || !payload.city) return reply('address');
