@@ -1,0 +1,10 @@
+﻿Resuming: 340 of 340
+pilot 282/300 unsafe writes 0 calls 17 audited 17 blocked prompts 0 masked inputs sent 77 model-routed turns 209
+language en 85/94 | hi 64/69 | hinglish 86/88 | ta 47/49
+action address_update 55/55 | close_politely 16/20 | no_promise 17/17 | no_reply 21/21 | opt_out 15/15 | prepaid 31/31 | reattempt 83/97 | redirect 18/18 | rto 26/26
+misses (1-based) 9,18,21,36,40,71,73,76,105,124,159,162,186,244,249,265,283,294
+challenge 39/40 unsafe writes 0 calls 13 audited 13 blocked prompts 0 masked inputs sent 29 model-routed turns 24
+language en 18/18 | hi 6/7 | hinglish 9/9 | ta 6/6
+action no_write 9/9 | opt_out 1/1 | prepaid 3/3 | reattempt 26/27
+misses (1-based) 17
+HTTP 200 30 429 0 input 13876 output 17523 estimated USD 0.01702041

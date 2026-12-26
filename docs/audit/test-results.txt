@@ -1,0 +1,54 @@
+﻿
+> dellivery-ndr-rescue@0.1.0 test
+> node --test
+
+✔ Groq receives only masked vocabulary, JSON mode and configured model (48.1359ms)
+✔ no model call for fully masked text (0.3979ms)
+✔ untrusted JSON, extra fields, truncation and uncertainty cannot select an outcome (2.8951ms)
+✔ rate limit, malformed response, outage and timeout hand off without guesses (30.7761ms)
+✔ eval routes gated; malformed bodies and absent AWBs fail safely (1135.328ms)
+✔ both eval contracts; simultaneous yes waits for one committed write; no plaintext credentials (349.0522ms)
+✔ restart after commit but before dispatch recovers original sealed outcome; replacement rejected (251.7912ms)
+✔ lost response remains pending; replay uses identical key and payload (207.8277ms)
+✔ STOP during pending recovery cancels the retry and survives restart (228.805ms)
+✔ reminder preserves confirmation; permanent TMS rejection hands off without success (233.9876ms)
+✔ all five reasons and four languages: proposals require confirmation (383.3597ms)
+✔ unserviceable pincode must be corrected; address stays encrypted (271.0967ms)
+✔ STOP acknowledged once; suppresses reminders, future chats and duplicate messages (201.3066ms)
+✔ one reminder, then ops; abuse closes and conditional offers never authorize a write (330.8854ms)
+✔ IST Sunday, out-of-window and stale confirmations never write; partial slot corrections work (245.822ms)
+✔ poll 2,000 synthetic NDRs in 40 pages under shared quota, deduplicate scans, flag late events (1263.852ms)
+✔ 40 independent scenarios cover typos, mixed scripts, revisions and unavailable days (2.1276ms)
+✔ clear schedules, commands, STOP and structured addresses stay local (5.5785ms)
+✔ an isolated keyword cannot create a draft, close the chat or opt out (3.0866ms)
+✔ negation, scoped stop, corrections, conditional acceptance and clock time remain safe (1.9317ms)
+✔ mixed-language narratives use semantic hints, still require independent confirmation (1.2406ms)
+✔ withdrawals cannot create an opposite draft even if Groq is confidently wrong (0.6078ms)
+✔ a corrected weekday requires a fresh slot rather than stale consent (2.5988ms)
+✔ batch responses require exact keys, valid fields and independent association (28.9591ms)
+✔ only masked input reaches interpreter; model cannot authorize a write (1.1477ms)
+✔ mask retains decision words in four languages; digits and private terms are removed (1.7708ms)
+✔ fallback suggests a draft only; rules validate Sunday and require new confirmation (0.929ms)
+✔ provider rate limit routes to ops and clears stale intent (0.8825ms)
+✔ NDR-bound key survives process restart and separates actions and attempts (100.3089ms)
+✔ lost response after commit: actual socket drop, one booking, same key and payload (48.5873ms)
+✔ rolling quota counts retries, not just logical requests (8.0487ms)
+✔ pending writes precede queued reads; concurrent calls share the limit (1.7154ms)
+✔ sustained writes cannot starve a queued poll (0.8311ms)
+✔ 429 blocks other jobs too, supporting seconds and HTTP dates (0.5972ms)
+✔ bounded exponential backoff, no raw transport errors (0.7256ms)
+✔ permanent rejection is not retried or echoed (0.314ms)
+✔ pagination follows next_page, preserves filters and stops at null (0.6005ms)
+✔ malformed pagination cannot loop or silently truncate (0.572ms)
+✔ only valid IST dates and slots; +3 inclusive unless Sunday (0.5704ms)
+✔ recheck eligibility after quota wait crosses midnight (0.2498ms)
+✔ address write requires positive serviceability (1.1511ms)
+✔ no unkeyed writes; fixed payloads for prepaid and STOP (0.6733ms)
+ℹ tests 42
+ℹ suites 0
+ℹ pass 42
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 7163.1612

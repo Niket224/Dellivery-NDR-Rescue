@@ -25,7 +25,7 @@ function row(awb,reason = 'CUSTOMER_NOT_REACHABLE',lang='en') {
     attempted_at:new Date(origin).toISOString(),customer:{phone:'0000000000',preferred_language:lang},
     address:{city:'Example City'}};
 }
-async function setup(rows=[row('A')]) {
+async function setup(rows=[row('A')], interpreter) {
   const db = mongo.db('test'+(++seq));
   const secret = randomBytes(32).toString('hex');
   const store = await models(db,secret);
@@ -46,7 +46,7 @@ async function setup(rows=[row('A')]) {
       },
     };
   };
-  fixture.options = {client,now:()=>fixture.time};
+  fixture.options = {client,now:()=>fixture.time,interpreter};
   fixture.service = rescue(store,fixture.options);
   fixture.open = async (awb='A') => (await fixture.service.start(awb,token)).conversation_id;
   return fixture;
@@ -170,7 +170,8 @@ test('reminder preserves confirmation; permanent TMS rejection hands off without
 
 test('all five reasons and four languages: proposals require confirmation',async()=>{
   const f = await setup([row('A'),row('B','FUTURE_DELIVERY_REQUESTED','hi'),
-    row('C','ADDRESS_ISSUE','hinglish'),row('D','COD_NOT_READY','ta'),row('E','CUSTOMER_REFUSED')]);
+    row('C','ADDRESS_ISSUE','hinglish'),row('D','COD_NOT_READY','ta'),row('E','CUSTOMER_REFUSED')],
+    {interpret:async()=>({intent:'refusal'})});
   for (const [awb,input,yes,action,pattern] of [
     ['A','tomorrow evening','yes','reattempt',/confirm/],
     ['B','कल सुबह','हाँ, सही है','reattempt',/पुष्टि/],
@@ -218,7 +219,8 @@ test('STOP acknowledged once; suppresses reminders, future chats and duplicate m
 });
 
 test('one reminder, then ops; abuse closes and conditional offers never authorize a write',async()=>{
-  const f = await setup([row('A'),row('B'),row('C')]);
+  const hints=['abuse','terms'];
+  const f = await setup([row('A'),row('B'),row('C')],{interpret:async()=>({intent:hints.shift()})});
   const a = await f.open(), b = await f.open('B'), c = await f.open('C');
   await f.service.turn(b,'You useless idiots, stop wasting my time');
   assert.equal((await f.store.load(b)).state,'closed');

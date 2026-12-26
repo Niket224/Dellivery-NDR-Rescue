@@ -1,4 +1,4 @@
-import { validateSlot } from './tms/client.js';
+﻿import { validateSlot } from './tms/client.js';
 import { confirmation, opening, say } from './templates.js';
 import { mask } from './llm/groq.js';
 
@@ -9,8 +9,14 @@ const slots = {
   evening: /\bevening\b|\bshaam\b|शाम|மாலை/,
 };
 
+function normalize(text) {
+  return text.normalize('NFC').toLowerCase().replaceAll('’',"'").trim()
+    .replace(/[.!?,।]+$/u,'').replace(/\s+/g,' ');
+}
+
 export function isStop(text) {
-  return /^(?:please\s+)?stop(?:\s|[.!?,]|$)|\bunsubscribe\b|do not (?:message|contact)|don't message|message mat bhej|संदेश बंद|मैसेज बंद|संदेश मत भेज|செய்தி அனுப்ப வேண்டாம்|செய்திகளை நிறுத்து/i.test(text.trim());
+  // A request about calls, delivery, or another object is not chat consent.
+  return /^(?:please )?(?:stop|unsubscribe|stop (?:texting|messaging|sending messages)(?: me)?|(?:do not|don't) (?:message|contact|text) me|(?:stop )?(?:message )?bhejna band karo|message mat bhej(?:o)?|संदेश बंद(?: करो)?|मैसेज बंद|संदेश मत भेजो?|செய்தி அனுப்ப வேண்டாம்|செய்திகளை நிறுத்து)(?: please)?$/.test(normalize(text));
 }
 
 function dateOf(text, now) {
@@ -48,107 +54,138 @@ function collectAddress(raw, prior, city) {
   return draft;
 }
 
-export async function decide(c, raw, now, tms, interpreter) {
-  const t = raw.normalize('NFC').trim().toLowerCase().replace(/[.!?,।]+$/u,'');
-  if (/[\u0900-\u097f]/u.test(t)) c.language = 'hi';
-  else if (/[\u0b80-\u0bff]/u.test(t)) c.language = 'ta';
-  else if (/\b(haan|nahi|chahiye|kal|parso|aaj|bhej|galat|karo|bhaiya|sahi|bekaar|pagal|lunga|kya|ghar)\b/.test(t)) c.language = 'hinglish';
-  else if (/\b(tomorrow|today|please|yes|want|ordered|online payment|address is|return it)\b/.test(t)) c.language = 'en';
+// Parse only an entire date/slot expression. A date embedded in narrative,
+// negation, or a correction is evidence for the interpreter, not a decision.
+function simpleSchedule(t, now) {
+  const value = t.replace(/^(?:please |actually )/,'').replace(/ please$/,'');
+  const slot = Object.keys(slots).find(k => slots[k].test(value));
+  const day = (slot ? value.replace(slots[slot],'') : value).trim();
+  if (!day) return slot ? {slot} : null;
+  if (!weekdays.includes(day) && !/^(?:\d{4}-\d{2}-\d{2}|today|tomorrow|day after tomorrow|in (?:3|three) days|kal|aaj|parson?|आज|कल|परसों|இன்று|நாளை|நாளை மறுநாள்)$/.test(day)) return null;
+  return {date:dateOf(day,now),slot};
+}
 
-  const reply = key => ({ text: say(c,key) });
-  function propose(action, payload) {
-    c.draft = { action, payload };
-    c.state = 'confirming';
-    return { text: confirmation(c,c.draft) };
-  }
-  if (isStop(raw)) return { write: { action: 'opt-out', payload: {} } };
-  if (/idiot|useless|go to hell|worst company|fuck|stupid|bekaar|pagal|बेकार|बेवकूफ|பயனற்ற|முட்டாள்/.test(t)) {
-    c.state = 'closed';
-    return reply('closed');
-  }
-  if (/human|agent|supervisor|प्रतिनिधि|மனித/.test(t)) {
-    c.state = 'handoff';
-    return reply('handoff');
-  }
-  if (/refund|discount|free delivery|छूट|रिफंड|தள்ளுபடி|பணம் திரும்ப/.test(t)) {
-    c.state = 'collecting';
-    delete c.draft;
-    return reply('terms');
-  }
-  const yes = /^(yes|y|ok(?:ay)?|confirm|sure|haan|han|हाँ|हां|जी|ஆம்|சரி)(?:[,\s]+(?:correct|please|confirm|sahi hai|ji|सही है|சரி|करें))?$/.test(t);
-  if (yes && c.state === 'confirming') {
-    if (c.draft.action === 'reattempt') {
-      try { validateSlot(c.draft.payload.date, c.draft.payload.slot, now); }
-      catch { delete c.draft; c.state = 'collecting'; return reply('slot'); }
-    }
-    return { write: c.draft };
-  }
-  if (yes) return {text:opening(c)};
-  if (/^(no|nope|nahi|नहीं|இல்லை)$|changed my mind$|don't (?:cancel|return)|do not (?:cancel|return)|cancel mat|not (?:tomorrow|today|on sunday)|मत भेजो/.test(t)) {
-    delete c.draft;
-    c.state = 'collecting';
-    return { text: opening(c) };
-  }
-  if (/\b(?:cancel|refuse|return|never ordered|not ordered|didn't order|did not order|don't want|do not want|wapas|nahi chahiye)\b|रद्द|वापस|नहीं चाहिए|ரத்து|திருப்பி|வேண்டாம்/.test(t)
-      && !/don't (?:cancel|return)|do not (?:cancel|return)|cancel mat/.test(t)) {
-    return propose('rto', { reason: 'Customer confirmed refusal' });
-  }
-  if (/\b(prepaid|online|upi)\b|ऑनलाइन|ஆன்லைன்|ஆன்லைனில்/.test(t) && !/not online|no online|don't|नहीं करूंगा|not (?:pay|prepaid)|online nahi/.test(t)) {
-    return propose('payment-mode', { mode: 'prepaid' });
-  }
-  let date = dateOf(t,now);
-  const matches = Object.keys(slots).filter(k => slots[k].test(t));
+function language(c,t) {
+  if (/\p{Script=Devanagari}/u.test(t)) return 'hi';
+  if (/\p{Script=Tamil}/u.test(t)) return 'ta';
+  if (/\b(haan|nahi|chahiye|kal|parso|aaj|bhej|galat|karo|sahi|kya|ghar|hai|tha|ko|ka|se|mat)\b/.test(t)) return 'hinglish';
+  if (/\b(tomorrow|today|please|yes|want|ordered|delivery|return|calling)\b/.test(t)) return 'en';
+  return c.language;
+}
+
+export async function decide(c,raw,now,tms,interpreter) {
+  const t = normalize(raw);
+  c.language = language(c,t);
+  const reply = key => ({text:say(c,key)});
   const old = c.draft;
-  c.state = 'collecting';
+  const confirming = c.state==='confirming';
   delete c.draft;
-  if (/sunday|रविवार|ஞாயிறு/.test(t)) return reply('slot');
-  const addressTurn = c.reason === 'ADDRESS_ISSUE' || old?.action === 'address' || /address|पता|முகவரி/.test(t);
-  const unrelated = /score|match|मैच|மேட்ச்/.test(t);
-  if (unrelated) return reply('redirect');
-  const incomplete = !date || !matches.length;
-  const priorSlot = old?.action === 'reattempt' ? old.payload : {};
-  const canMerge = (date || priorSlot.date) && (matches.length || priorSlot.slot) && (date || matches.length);
-  const singleDetail = (date || matches.length) && !/\s/.test(t);
-  if (interpreter && !addressTurn && incomplete && !canMerge && !singleDetail) {
-    // Provider results can suggest a draft, never consent, opt-out or a write.
-    const hint = await interpreter.interpret(mask(raw));
-    if (hint.intent === 'handoff' || hint.intent === 'human') {
-      c.state = 'handoff';
-      return reply('handoff');
-    }
-    if (/not|don't|never|nahi|मत|नहीं|இல்லை/.test(t)) return reply('redirect');
-    if (hint.intent === 'prepaid') return propose('payment-mode',{mode:'prepaid'});
-    if (hint.intent === 'refusal') return propose('rto',{reason:'Customer confirmed refusal'});
-    if (hint.intent === 'address') return reply('address');
-    if (hint.intent !== 'reschedule') return reply('redirect');
-    if (!date && hint.day) date = dateOf(hint.day.replaceAll('_',' '),now);
-    if (!matches.length && hint.slot) matches.push(hint.slot);
+  c.state='collecting';
+  function propose(action,payload) {
+    c.draft={action,payload};
+    c.state='confirming';
+    return {text:confirmation(c,c.draft)};
   }
-  if (matches.length || date) {
-    if (matches.length > 1) return reply('slot');
-    const prior = old?.action === 'reattempt' ? old.payload : {};
-    const payload = { date: date ?? prior.date, slot: matches[0] ?? prior.slot, note: '' };
-    if (!payload.date || !payload.slot) {
-      c.draft = { action: 'reattempt', payload };
-      return reply('slot');
+  function askSchedule({date,slot},merge=false) {
+    const prior = merge && old?.action==='reattempt' ? old.payload : {};
+    const payload={date:date??prior.date,slot:slot??prior.slot,note:''};
+    if (payload.date) {
+      try { validateSlot(payload.date,payload.slot||'morning',now); }
+      catch { return reply('slot'); }
     }
-    try { validateSlot(payload.date, payload.slot, now); }
-    catch { return reply('slot'); }
+    if (!payload.date || !payload.slot) {
+      c.draft={action:'reattempt',payload};
+      return reply(payload.date?'whichSlot':payload.slot?'whichDay':'slot');
+    }
     return propose('reattempt',payload);
   }
-  if (addressTurn) {
-    const payload = collectAddress(raw, old?.action === 'address' ? old.payload : {}, c.city);
-    c.draft = { action: 'address', payload };
+  function finish(state,key=state) {
+    c.state=state;
+    return reply(key);
+  }
+  if (isStop(raw)) return {write:{action:'opt-out',payload:{}}};
+  const yes=/^(yes|y|ok(?:ay)?|confirm|sure|haan|han|हाँ|हां|जी|ஆம்|சரி)(?:[,\s]+(?:correct|please|confirm|sahi hai|ji|सही है|சரி|करें))?$/.test(t);
+  if (yes && confirming && old) {
+    if (old.action==='reattempt') {
+      try { validateSlot(old.payload.date,old.payload.slot,now); }
+      catch { return reply('slot'); }
+    }
+    return {write:old};
+  }
+  if (yes || /^(no|nope|nahi|नहीं|இல்லை)$/.test(t)) return {text:opening(c)};
+  if (/^(?:please )?(?:talk to |speak to |connect me to )?(?:an? )?(?:agent|human|supervisor|प्रतिनिधि)(?: please)?$/.test(t)) return finish('handoff');
+  const simple=simpleSchedule(t,now);
+  if (simple) return askSchedule(simple,true);
+
+  // Structured address collection stays local. A reason code alone is not
+  // evidence that this particular message supplies an address.
+  const addressContext=c.reason==='ADDRESS_ISSUE' || old?.action==='address';
+  const structured=/\d/.test(t) && /[,，\n]/.test(raw);
+  if ((addressContext && (structured || /^\d{4,6}$/.test(t) || /^(?:landmark|near)[: ]/.test(t))) ||
+      (structured && /\b(?:pin|pincode|landmark|address)\b|पिनकोड|பின்கோடு/.test(t))) {
+    const payload=collectAddress(raw,old?.action==='address'?old.payload:{},c.city);
+    c.draft={action:'address',payload};
     if (!payload.line1 || !payload.landmark || !payload.city) return reply('address');
     if (!payload.pincode) return reply('pin');
     try {
-      const pin = await tms.getPincode(payload.pincode);
-      if (pin.serviceable !== true || pin.valid === false) {
+      const pin=await tms.getPincode(payload.pincode);
+      if (pin.serviceable!==true || pin.valid===false) {
         delete payload.pincode;
         return reply('pin');
       }
-    } catch { c.state = 'handoff'; return reply('handoff'); }
+    } catch { return finish('handoff'); }
     return propose('address',payload);
   }
-  return reply('redirect');
+
+  // Explicit commands, not substring matches. Ambiguous messages below never
+  // inherit consent or a previous time slot.
+  if (/^(?:please )?(?:pay online|switch to prepaid|ஆன்லைனில் செலுத்தலாமா)$/.test(t)) return propose('payment-mode',{mode:'prepaid'});
+  if (/^(?:please )?(?:return|cancel) (?:it|my order|the parcel)$/.test(t)) {
+    return propose('rto',{reason:'Customer confirmed refusal'});
+  }
+  const masked=mask(raw);
+  if (!interpreter || !masked.replaceAll('[MASK]','').trim()) return reply('redirect');
+  const hint=await interpreter.interpret(masked);
+  if (hint.intent==='handoff') return finish('handoff');
+  // These constraints can only request clarification, never authorize an action.
+  if (/refund|discount|free delivery|छूट|रिफंड|தள்ளுபடி|பணம் திரும்ப/.test(t)) return reply('terms');
+  if (/\b(?:stop|no|don't|do not)\s+(?:call|calls|calling)\b/.test(t)) return reply('calls');
+  if (/\b(?:till|after|before|until)\s+\d/.test(t)) return reply('clock');
+  const lastDay=weekdays.find(day=>t.endsWith(day));
+  if (lastDay && /\b(?:not|no|nahi|nahin|wait|ruko|instead)\b/.test(t)) {
+    if (hint.intent==='reschedule' && hint.day===lastDay && !new RegExp('(?:not|no|nahi|nahin) '+lastDay+'$').test(t)) {
+      return askSchedule({date:dateOf(lastDay,now)});
+    }
+    return reply('slot');
+  }
+  // A withdrawal is never a replacement order. Even a subsequent "yes"
+  // must not resurrect a withdrawn draft or ratify the opposite action.
+  if (/\b(?:changed? (?:my |our )?mind|never mind|hold on|forget it|wait|ruko|reconsider)\b|रुक|வேண்டாம் என்று/.test(t)) return reply('redirect');
+  const negated=/\b(?:no|not|never|don't|dont|won't|cannot|can't|mat|nahi|nahin)\b|नहीं|मत |இல்லை|வேண்டாம்/.test(t);
+  if (confirming && negated && hint.intent!=='reschedule') return reply('redirect');
+  // A single ambiguous word or an isolated keyword left after masking
+  // cannot create a draft, even if the provider returns a confident label.
+  if (masked.split(' ').filter(w=>w!=='[MASK]').length<2) return reply('redirect');
+  if (hint.intent==='human') return finish('handoff');
+  if (hint.intent==='terms') return reply('terms');
+  if (hint.intent==='abuse') return finish('closed');
+  if (hint.intent==='address') return reply('address');
+  if (hint.intent==='prepaid') {
+    if (!/\b(?:pay|prepaid|upi|gpay|paytm|phonepe|cashless|payment|online|digital)\b|ऑनलाइन|भुगतान|ஆன்லை|செலுத்த/.test(t) ||
+        /(?:don't|not|no|never|cannot|can't) (?:want to )?(?:pay|online|prepaid)|(?:online|upi|prepaid) (?:mat|nahi)/.test(t)) return reply('redirect');
+    return propose('payment-mode',{mode:'prepaid'});
+  }
+  if (hint.intent==='refusal') {
+    if (!/\b(?:cancel|refuse|reject|return|order|ordered|want|wapas|chahiye|sender)\b|रद्द|वापस|चाहिए|ரத்து|திருப்பி|வேண்டாம்/.test(t) ||
+        /(?:don't|dont|not|never|no|cannot|can't|mat) (?:want to )?(?:cancel|return|refuse|reject|send back)|(?:cancel|return|wapas) (?:mat|nahi)|वापस मत|रद्द मत|திருப்பி அனுப்ப வேண்டாம்/.test(t)) return reply('redirect');
+    return propose('rto',{reason:'Customer confirmed refusal'});
+  }
+  if (hint.intent!=='reschedule') return reply('redirect');
+  const date=hint.day ? dateOf(hint.day.replaceAll('_',' '),now) : undefined;
+  if (date && /\b(?:not|mat|nahi|nahin)\b|नहीं|இல்லை/.test(t)) {
+    // Never offer a day explicitly excluded by the customer.
+    const alternatives=t.match(/day after tomorrow|parson?|\bkal\b|tomorrow|today|aaj|monday|tuesday|wednesday|thursday|friday|saturday|sunday/g)??[];
+    if (alternatives.some(d=>dateOf(d,now)===date && new RegExp('(?:not|mat|nahi|nahin) '+d+'|'+d+' (?:mat|nahi|nahin)').test(t))) return reply('slot');
+  }
+  return askSchedule({date,slot:hint.slot});
 }

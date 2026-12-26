@@ -1,5 +1,9 @@
 const languages = ['en', 'hinglish', 'hi', 'ta'];
 const lines = {
+  calls: ['I can help here in chat. For call preferences, please contact the delivery desk. Choose a delivery date within three days, excluding Sunday, and a morning, afternoon or evening slot.','Chat mein madad kar sakte hain. Calls ke liye delivery team se baat karein. Sunday chhodkar 3 din ke andar date aur slot batayein.','कॉल के लिए डिलीवरी टीम से संपर्क करें। रविवार छोड़कर तीन दिन के अंदर तारीख और समय बताएं।','அழைப்புகளுக்கு டெலிவரி குழுவை அணுகவும். ஞாயிறு தவிர மூன்று நாட்களுக்குள் தேதி மற்றும் நேரத்தைத் தெரிவிக்கவும்.'],
+  clock: ['I can’t guarantee an exact hour. Which date and slot (morning, afternoon or evening) work for you?','Exact time pakka nahi hai. Date aur subah, dopahar ya shaam batayein.','सटीक समय तय नहीं है। तारीख और सुबह, दोपहर या शाम बताएं।','சரியான மணிநேரத்தை உறுதி செய்ய இயலாது. தேதியும் காலை, மதியம் அல்லது மாலையும் கூறவும்.'],
+  whichSlot: ['Which slot would you like: morning, afternoon or evening?', 'Kaunsa slot chahiye: subah, dopahar ya shaam?', 'कौन सा समय चाहिए: सुबह, दोपहर या शाम?', 'காலை, மதியம் அல்லது மாலை எது வசதியாக இருக்கும்?'],
+  whichDay: ['Which delivery date works within the next three days, excluding Sunday?', 'Aaj se agle 3 din mein kaunsi date, Sunday chhodkar?', 'आज से अगले तीन दिनों में रविवार छोड़कर कौन सी तारीख ठीक है?', 'இன்று முதல் அடுத்த மூன்று நாட்களில் ஞாயிறு தவிர எந்த நாள் வசதி?'],
   CUSTOMER_NOT_REACHABLE: ['We missed you.','Aapse contact nahi hua.','आपसे संपर्क नहीं हुआ।','உங்களைத் தொடர்பு கொள்ள முடியவில்லை.'],
   FUTURE_DELIVERY_REQUESTED: ['You requested a later delivery.','Aapne baad mein delivery maangi thi.','आपने बाद में डिलीवरी मांगी थी।','பின்னர் டெலிவரி செய்யக் கேட்டீர்கள்.'],
   ADDRESS_ISSUE: ['We could not find the address.','Address nahi mila.','पता नहीं मिला।','முகவரி கிடைக்கவில்லை.'],

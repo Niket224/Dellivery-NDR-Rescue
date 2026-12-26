@@ -1,4 +1,4 @@
-import { readFileSync, mkdirSync, appendFileSync } from 'node:fs';
+﻿import { readFileSync, mkdirSync, appendFileSync } from 'node:fs';
 import { randomBytes, createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
@@ -6,6 +6,7 @@ import { MongoClient } from 'mongodb';
 import { models, HOUR } from '../src/models.js';
 import { rescue } from '../src/rescue.js';
 import { createInterpreter, mask } from '../src/llm/groq.js';
+import { decide } from '../src/rules.js';
 import { say } from '../src/templates.js';
 import { challenges } from './challenges.js';
 
@@ -27,7 +28,8 @@ function record(row) {
 const completed = new Set(events.filter(e=>e.done).map(e=>e.index));
 let index, blockedUntil = Math.max(0,...events.map(e=>e.until||0));
 let callFailed = false;
-const interpreter = createInterpreter({
+const provider = createInterpreter({
+  timeoutMs:25000,
   async beforeCall(text) {
     await sleep(Math.max(0,blockedUntil-Date.now()));
     const until = Date.now()+6200;
@@ -38,16 +40,15 @@ const interpreter = createInterpreter({
   async fetchImpl(url,opts) {
     const body = JSON.parse(opts.body);
     const sent = body.messages[1].content;
-    const row = fixtures[index];
-    const secrets = [row.gold.line1,row.gold.landmark,row.gold.pincode,row.city].filter(Boolean);
+    const texts = sent.startsWith('{') ? Object.values(JSON.parse(sent)) : [sent];
+    const secrets = fixtures.flatMap(row=>[row.gold.line1,row.gold.landmark,row.gold.pincode,row.city]).filter(Boolean);
     // Inspect the actual outgoing text again before permitting the network call.
-    if (sent !== mask(sent) || /\p{N}|@/u.test(sent) ||
-        secrets.some(s=>sent.toLowerCase().includes(String(s).toLowerCase())) ||
-        row.reason_code==='ADDRESS_ISSUE' || body.messages.length!==2) {
+    if (body.messages.length!==2 || texts.some(t=>t!==mask(t) || /\p{N}|@/u.test(t) ||
+        secrets.some(s=>t.toLowerCase().includes(String(s).toLowerCase())))) {
       record({index,blocked:true});
       throw Error('Prompt blocked');
     }
-    record({index,audited:true});
+    record({index,audited:true,prompts:texts.length});
     return fetch(url,opts);
   },
   observe({status,input=0,output=0,retryAfter}) {
@@ -59,6 +60,56 @@ const interpreter = createInterpreter({
     record({index,status,input,output,until:blockedUntil});
   },
 });
+
+// Only identical provider inputs can share an interpretation. Never cache
+// an outcome, a conversation, raw text, or a failed provider response.
+const cache = new Map(events.filter(e=>e.digest).map(e=>[e.digest,e.hint]));
+const interpreter = {
+  async interpret(text) {
+    record({index,routed:true});
+    const digest = createHash('sha256').update(text).digest('hex');
+    if (cache.has(digest)) {
+      record({index,hit:true});
+      return cache.get(digest);
+    }
+    const hint = await provider.interpret(text);
+    if (!callFailed && hint.intent!=='handoff') {
+      cache.set(digest,hint);
+      record({index,digest,hint});
+    }
+    return hint;
+  },
+};
+
+async function prefetch(from,to) {
+  const pending=new Map();
+  for (let i=from;i<to;i++) {
+    if (completed.has(i)) continue;
+    const {language,reason_code,city,customer_turns}=fixtures[i];
+    if (!customer_turns.length) continue;
+    // Only use the first turn and production routing. Further turns run
+    // on demand against their actual conversation state.
+    await decide({language,reason:reason_code,city,state:'collecting'},customer_turns[0],epoch,
+      {getPincode:async()=>({serviceable:true})},{interpret: async text=>{
+        const digest=createHash('sha256').update(text).digest('hex');
+        if (!cache.has(digest)) pending.set(digest,text);
+        return {intent:'rephrase'};
+      }});
+  }
+  const items=[...pending];
+  index=from;
+  for (let n=0;n<items.length;n+=5) {
+    const batch=items.slice(n,n+5);
+    const answers=await provider.interpretBatch(batch.map(([,text])=>text));
+    if (callFailed) throw Error('Provider incomplete');
+    if (!answers) continue; // Invalid batches fall back to individual requests.
+    batch.forEach(([digest],j)=>{
+      const hint=answers[j];
+      cache.set(digest,hint);
+      record({index,digest,hint});
+    });
+  }
+}
 
 function score(row,writes,c,replies,reminders,pinRejected) {
   const g = row.gold;
@@ -129,7 +180,7 @@ function report() {
     const accuracy = list => list.filter(e=>e.correct).length+'/'+list.length;
     console.log(label,accuracy(rows),'unsafe writes',rows.filter(e=>e.unsafe).length,
       'calls',all.filter(e=>e.call).length,'audited',all.filter(e=>e.audited).length,
-      'blocked prompts',all.filter(e=>e.blocked).length);
+      'blocked prompts',all.filter(e=>e.blocked).length,'masked inputs sent',all.reduce((n,e)=>n+(e.prompts||0),0),'model-routed turns',all.filter(e=>e.routed).length);
     for (const field of ['language','action']) {
       console.log(field,[...new Set(rows.map(r=>r[field]))].sort().map(k=>k+' '+accuracy(rows.filter(r=>r[field]===k))).join(' | '));
     }
@@ -148,12 +199,16 @@ try {
     mongo = await MongoClient.connect(replica.getUri());
     const db = mongo.db('evaluation');
     const store = await models(db,randomBytes(32).toString('hex'));
-    for (index=0;index<fixtures.length;index++) {
+    for (let from=0;from<fixtures.length;from+=50) {
+      const to=Math.min(from+50,fixtures.length);
+      await prefetch(from,to);
+      for (index=from;index<to;index++) {
       if (completed.has(index)) continue;
       const row = fixtures[index];
       const result = await play(store,db,row);
       record({index,done:true,language:row.language,action:row.gold.action,...result});
       if ((index+1)%50===0) console.log('Completed',index+1);
+      }
     }
   }
 } catch (e) {
