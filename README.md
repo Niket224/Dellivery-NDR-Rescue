@@ -1,47 +1,103 @@
 # Dellivery NDR Rescue
 
-Node/Express/MongoDB/React application for rescuing COD non-delivery reports. Express serves the API and built React files from one service. MongoDB Atlas is the production database; the local demo can use a persistent local MongoDB replica.
+When a cash-on-delivery parcel cannot be delivered, the customer can choose a new slot, correct an address, switch to prepaid or confirm a return. The app records the decision in a sandbox transport management system (TMS). An operator can review the shipment timeline and take over the chat.
 
-## Setup
+**[Customer chat](https://dellivery-ndr-rescue-9wdw.onrender.com/)** · **[Ops console](https://dellivery-ndr-rescue-9wdw.onrender.com/ops)** · [Discovery](docs/discovery.md) · [Architecture](ARCHITECTURE.md)
 
-1. Install Node.js 22+.
-2. Copy `.env.example` to `.env` and fill `MONGODB_URI`, `TMS_BASE_URL`, `TMS_API_KEY`, `GROQ_API_KEY`, `GROQ_MODEL`, and a stable 64-hex `DATA_KEY`.
-3. Set `OPS_USERNAME` and `OPS_PASSWORD` for `/ops`. Optional cost inputs are `COST_PER_CONTACT_INR` and `COST_PER_HUMAN_REPLY_INR`.
-4. Run `npm install` and `npm test`.
+### Public test login for /ops
 
-## Demo
+- Username: `ops`
+- Password: `UDy0_3hXDtDUxDL45iEz-9S7t-Po9xYj`
 
-`npm run demo` builds the React app, connects to the configured MongoDB, and starts `http://127.0.0.1:3000`. `/` is the customer sandbox chat; `/ops` is the ops console. The demo uses live sandbox TMS reads and never sends messages to dataset phone numbers. If Atlas is unavailable, `npm run demo:local` uses persistent `.local/demo-db` for the local sandbox.
+This is a shared sandbox account with write access. Use fictional details only. Do not reuse these credentials elsewhere. Rotate them after judging.
 
-## Architecture
+## Three-minute demo
 
-TMS poller → encrypted MongoDB conversation/state machine → customer web chat or ops console → confirmed, NDR-bound TMS write. Rules handle clear commands; Groq interprets only masked unclear text. Human takeover pauses the bot, allows a bounded free-text reply, and resumes only after release. Private values are encrypted at rest and masked in logs/API views.
+1. Open the customer chat. Choose **Cash not ready** and type **wapis kardo**. The agent asks for return confirmation in Hinglish. Reply **no** to avoid returning the parcel.
+2. Choose **Delivery postponed**. Pick a new date, then a slot. Check the summary before confirming: confirmation changes the sandbox shipment. A booking is not a delivery.
+3. In another tab, sign in to **/ops**. Match the brand and last four AWB characters. Inspect **Timeline** and the conversation. Use an unfinished chat for **Take over**. Type a free-text reply, send it, check the customer tab, then **Release**.
+4. **Start fresh** requests another shipment with the same reason. It does not clear the previous history or opt-outs.
 
-## Evaluation contracts
+## Run locally
 
-When `EVAL_ENABLED=true`:
+Use Node.js 22+ and npm. Copy [.env.example](.env.example) to `.env` (PowerShell: `Copy-Item .env.example .env`). Do not commit it.
 
-* `POST /api/eval/conversations` with `{ "awb", "tms_api_key" }` starts the matching NDR.
-* `POST /api/eval/conversations/:id/messages` with `{ "text" }` waits for conversation processing and any TMS write before replying.
+- Set `TMS_BASE_URL` to the [sandbox origin](https://d2fx6o52qv8n2b.cloudfront.net/) and `TMS_API_KEY` to your own tenant key. The sandbox documents tenant creation at its root.
+- Configure `MONGODB_URI` for Atlas or a replica set supporting transactions; `MONGODB_DB` selects the database. Generate a private 32-byte random `DATA_KEY` encoded as 64 hex characters. Keep it stable across restarts.
+- Set `LLM_PROVIDER` to Groq (lowercase), `GROQ_API_KEY` and `GROQ_MODEL` to a JSON-capable model's credentials and ID. Set your own `OPS_USERNAME` and `OPS_PASSWORD`.
+- Use `NODE_ENV=development` for local HTTP. Configure `PORT` if needed. Optional `COST_PER_CONTACT_INR` and `COST_PER_HUMAN_REPLY_INR` are non-negative unit costs.
 
-## Tests and evaluation
+```sh
+npm ci
+npm run demo
+```
 
-The current suite has 51 tests covering TMS limits/retries, pagination, poller deduplication, all five reasons, masking, privacy, opt-out, takeover, brand policy, ops pagination and verified-delivery metrics. Run `npm test` for the actual suite. The 340-case evaluation is resumable with `npm run evaluate`; its checkpoint files are under ignored `.local/` and are not a deployment dependency.
+Open [chat](http://127.0.0.1:3000/) and [ops](http://127.0.0.1:3000/ops) on the default port. Both demo commands load the local env file and disable intake polling and eval routes. `npm run demo:local` uses a persistent local MongoDB replica instead of Atlas. It still uses live sandbox services. The first local replica run may download MongoDB.
 
-## Render preparation (do not deploy)
+| Command | Purpose |
+|---|---|
+| `npm test` | Run the automated suite with isolated test databases |
+| `npm run build` | Bundle React with esbuild |
+| `npm start` | Build and run normal mode using process environment variables, without loading a local env file |
+| `npm run evaluate` | Replay the samples with real Groq calls and mocked TMS writes; rerun to resume |
 
-* **Build command:** `npm install && npm run build`
-* **Start command:** `npm start`
-* **Health check:** `/health`
-* **Required environment:** `MONGODB_URI`, `TMS_BASE_URL`, `TMS_API_KEY`, `DATA_KEY`, `LLM_PROVIDER=groq`, `GROQ_API_KEY`, `GROQ_MODEL`, `OPS_USERNAME`, `OPS_PASSWORD`, `EVAL_ENABLED`.
-* **Optional environment:** `PORT`, `POLL_ENABLED`, `COST_PER_CONTACT_INR`, `COST_PER_HUMAN_REPLY_INR`.
+For evaluation, put the supplied pilot file at `docs/pilot/sample_conversations.jsonl` (not committed). Keep checkpoints under ignored `.local/`. The harness validates outbound prompts, batches some inputs and caches interpretations by masked input. A provider limit can pause the run.
 
-`npm start` reads process environment variables directly; Render does not need a `.env` file. It binds to `0.0.0.0` and uses Render's `PORT`.
+**Render:** one web service, build `npm ci --include=dev && npm run build`, start `npm start`, health check `/health`. Keep build dependencies installed for the prestart hook. Configure process variables in Render, use production HTTPS cookies, and let Render supply `PORT`. Express binds to all interfaces. Set `POLL_ENABLED=true` for five-minute intake scans. The health endpoint reports HTTP liveness, not upstream availability.
 
-Keep secrets only in Render environment variables. Do not commit `.env`, local MongoDB data, evaluation checkpoints or customer data.
+## Eval API
 
-## Known limits
+Normal mode only, with `EVAL_ENABLED=true`. Send JSON with `Content-Type: application/json`. Use a sandbox tenant key; the hooks can make real sandbox writes. Disable them outside evaluation windows.
 
-Name masking is heuristic. It can miss unfamiliar names embedded in ordinary text, especially without an introduction or a match in the shipment record. It can also mistake short phrases for names and ask for clarification. The privacy tests cover specific examples in four languages, not every possible name. Use fictional details in the demo.
+**POST `/api/eval/conversations`** reads the specified shipment's open NDR using the supplied key.
 
-Rescue metrics require a later TMS `delivered` status; a scheduled re-attempt is not delivery. Ops sessions are in-memory and should be replaced with a shared session store before multi-instance scaling. Groq rate limits or outages intentionally hand conversations to ops. Deployment and production observability are not included here.
+```json
+{"awb":"<awb>","tms_api_key":"<sandbox-key>"}
+```
+Response:
+```json
+{"conversation_id":"<id>","messages":[{"text":"<opening>"}]}
+```
+
+**POST `/api/eval/conversations/{id}/messages`** processes one customer turn and waits for any resulting TMS write before returning success.
+
+```json
+{"text":"<customer message>"}
+```
+Response:
+```json
+{"messages":[{"text":"<reply>"}]}
+```
+
+A silent turn can return an empty messages array. A transient write failure can return HTTP 503 while the original outcome remains pending for retry.
+
+## Submission checklist
+
+| Requirement | Status | Evidence or qualification |
+|---|---|---|
+| M1 Discovery | Done | [Users, workflow, targets and risks](docs/discovery.md) |
+| M2 TMS integration | Done | Paginated reads, rolling quota, retries and idempotent write-back |
+| M3 Conversation agent | Done | Five reasons, four languages, confirmation, reminder and handoff |
+| M4 Write-back and timeline | Done | Encrypted pending outcomes, recovery and shipment events |
+| M5 Ops console | Done | Filtered pages, masked chat, takeover, free text, release and metrics |
+| M6 Safety | Partial | STOP suppression and privacy controls implemented; free-text masking and promise detection are heuristic |
+| G1 Evaluation and cost | Done | 300-case harness and estimated ₹ per verified rescue when rates are configured |
+| G2 Brand configuration | Done | Opening tone, permitted bot actions and language preferences |
+| Bonus: serviceability | Done | TMS pincode validation before address write |
+| Bonus: local scripts | Done | Hindi in Devanagari and Tamil in Tamil script |
+| Bonus: outbound voice | Not done | No calls |
+| Real WhatsApp | Not done | The customer channel is a WhatsApp-style web chat |
+
+## Results and limits
+
+- **Submission check:** 69 tests passed, 0 failed. React build passed. The 2,000-NDR test uses synthetic data and verifies all 40 ops pages.
+- **Last completed evaluation, before subsequent fixes:** 296/300 pilot (98.7%), 40/40 additional challenges, 336/340 overall (98.8%). Four missed re-attempts; zero unsafe mock writes recorded. No leaks detected by that run's prompt checks. The run used cached Groq interpretations after rate limiting. This is regression evidence, not a blind benchmark or a score for the latest commit.
+- **Previous live Render eval:** 4/4 passed, 12 successful HTTP requests, exactly one new TMS timeline event per fresh AWB. English: address updated. Hinglish: return confirmed. Hindi: re-attempt scheduled. Tamil: payment link sent (payment pending). None of these proves delivery.
+- **Scheduling:** today through +3 calendar days in IST, never Sunday. The sandbox specifies slot names but not hours. Assumed exclusive closing times are 12:00, 16:00 and 20:00 IST for morning, afternoon and evening.
+- **Privacy:** unfamiliar names without context can escape masking. Short phrases can be mistaken for names. Automated tests cover specific examples, not all possible PII. The human reply filter blocks selected prohibited phrases, not every possible paraphrase.
+- **Ops:** metrics are tenant-wide, not filtered by the current page. Cost is an estimate, not a provider invoice. A dash indicates missing rates or no denominator. Use typed replies: selecting a canned reply alone can fail. Clear unsent text before switching conversations because drafts can carry over.
+- **Availability:** a busy sandbox can delay provisioning or confirmation. Cached reason cards are not guaranteed to have an immediately available AWB. In-memory sessions and request budgets assume one server instance.
+
+## AI usage log
+
+Codex wrote code from the author's prompts. Claude helped with planning, the PRD, UML, prompts and review. Groq runs inside the app to interpret unclear masked text. Application code selects fixed bot templates, validates consent and performs writes.
