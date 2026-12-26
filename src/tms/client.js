@@ -46,7 +46,7 @@ export function createTmsClient({
   const root = new URL('/v1/', baseUrl);
   if (root.protocol !== 'https:') throw new Error('TMS requires HTTPS');
 
-  async function request(path, payload, idempotencyKey, validate) {
+  async function request(path, payload, idempotencyKey, validate,background=false) {
     const write = payload !== undefined;
     const headers = { Authorization: 'Bearer ' + key };
     if (write) {
@@ -82,7 +82,7 @@ export function createTmsClient({
           if (response.status === 429) queue.pause(delay);
           await response.body?.cancel().catch(() => {});
           throw new TmsError(response.status);
-        });
+        },background);
       } catch (error) {
         if (!(error instanceof TmsError) || attempt >= 4 ||
             (error.status !== 0 && error.status !== 429 && error.status < 500)) throw error;
@@ -92,13 +92,13 @@ export function createTmsClient({
     }
   }
 
-  async function* ndrPages({ status = 'open', awb } = {}) {
+  async function* ndrPages({ status = 'open', awb, background=false } = {}) {
     if (!['open', 'closed'].includes(status)) throw new TypeError('Invalid NDR status');
     let page = 1;
     while (page !== null) {
       const query = new URLSearchParams({ status, page, per_page: 50 });
       if (awb !== undefined) query.set('awb', awb);
-      const result = await request('ndr?' + query);
+      const result = await request('ndr?' + query,undefined,undefined,undefined,background);
       const next = result?.next_page;
       if (next !== null && (!Number.isSafeInteger(next) || next <= page)) {
         throw new Error('Invalid TMS next_page');
@@ -111,7 +111,7 @@ export function createTmsClient({
   const shipment = awb => 'shipments/' + segment(awb);
   return {
     ndrPages,
-    getShipment: awb => request(shipment(awb)),
+    getShipment: (awb,background=false) => request(shipment(awb),undefined,undefined,undefined,background),
     getPincode: pin => request('pincodes/' + segment(String(pin))),
     // Bind writes to a stable NDR identity, including after a process restart.
     forNdr({ awb, ndr_id }) {

@@ -8,6 +8,7 @@ import {createApp} from '../src/app.js';
 import {models} from '../src/models.js';
 import {rescue} from '../src/rescue.js';
 import {demoRouter} from '../src/demo.js';
+import {TmsError} from '../src/tms/client.js';
 
 test('browser sandbox isolates chats, masks PII, preserves opt-outs, and limits requests',async t=>{
   const replica=await MongoMemoryReplSet.create({instanceOpts:[{launchTimeout:45000}],replSet:{count:1}});
@@ -39,6 +40,15 @@ test('browser sandbox isolates chats, masks PII, preserves opt-outs, and limits 
   cookie=response.headers.get('set-cookie').split(';')[0];
   const list=await response.json();
   assert.equal(new Set(list.map(t=>t.reason)).size,5);
+  const pages=tms.ndrPages;
+  let scans=0;
+  tms.ndrPages=async function*(){scans++;throw new TmsError(429);};
+  const cached=await (await request('',undefined,'')).json();
+  assert.equal(scans,0);
+  assert.equal(new Set(cached.map(t=>t.reason)).size,5);
+  assert.ok(cached.every(t=>t.suffix && !list.some(old=>old.suffix===t.suffix)));
+  assert.ok(!/Secret|9000000000/.test(JSON.stringify(await db.collection('demoCandidates').find().toArray())));
+  tms.ndrPages=pages;
   assert.ok(!/private|Secret|9000000000/.test(JSON.stringify(list)));
   const blocked=list.find(t=>t.reason==='COD_NOT_READY');
   assert.equal((await request('/'+blocked.id+'/open',{})).status,409);
@@ -84,4 +94,45 @@ test('browser sandbox isolates chats, masks PII, preserves opt-outs, and limits 
   assert.equal((await request(refused,undefined,'')).status,404);
   for(let i=0;i<15;i++) await request(address+'/messages',{text:''});
   assert.equal((await request(address+'/messages',{text:'yes'})).status,429);
+});
+
+test('web chat reports a pending booking after a lost response and recovers once', {timeout:75000}, async t=>{
+  const replica=await MongoMemoryReplSet.create({instanceOpts:[{launchTimeout:45000}],replSet:{count:1}});
+  const client=await MongoClient.connect(replica.getUri());
+  t.after(async()=>{await client.close();await replica.stop();});
+  const secret=randomBytes(32).toString('hex'),key='local';
+  const db=client.db('pending'),store=await models(db,secret);
+  let now=Date.parse('2026-12-25T03:00:00Z');
+  const row={awb:'mock-1234',ndr_id:'test',reason_code:'COD_NOT_READY',payment_mode:'COD',brand:'Demo',
+    customer:{phone:'9000000000',preferred_language:'hi'},address:{city:'Test'},attempted_at:new Date(now)};
+  const bookings=new Set();
+  const tms={async *ndrPages(){yield {data:[row]};},getShipment:async()=>({opted_out:false}),
+    forNdr:o=>({reattempt:async()=>{if(!bookings.has(o._id)){bookings.add(o._id);throw new TmsError(0);}}})};
+  const service=rescue(store,{client:()=>tms,now:()=>now});
+  const router=await demoRouter(db,store,service,{key,secret,tms});
+  const server=createApp(service,false,router).listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>server.close());
+  const url='http://127.0.0.1:'+server.address().port+'/api/demo/shipments';
+  const headers={'X-Demo':'1','Content-Type':'application/json'};
+  const list=await fetch(url,{headers});
+  headers.Cookie=list.headers.get('set-cookie').split(';')[0];
+  const items=await list.json();
+  assert.equal(new Set(items.map(t=>t.reason)).size,5);
+  const path=url+'/'+items.find(t=>t.reason==='COD_NOT_READY').id;
+  const post=(route,body)=>fetch(path+route,{method:'POST',headers,body:JSON.stringify(body)});
+  await post('/open',{});
+  assert.equal((await (await post('/messages',{text:'naalaikku vaanga'})).json()).language,'ta');
+  await post('/messages',{text:'evening'});
+  const pending=await post('/messages',{text:'yes'});
+  assert.equal(pending.status,202);
+  assert.equal((await pending.json()).state,'writing');
+  now+=61000;
+  await service.tick();
+  const final=await (await fetch(path,{headers})).json();
+  assert.equal(final.state,'resolved');
+  assert.equal(final.result.date,'2026-12-26');
+  assert.equal(final.language,'ta');
+  assert.match(final.messages.at(-1).text,/பதிவாகிவிட்டது/);
+  assert.equal(bookings.size,1);
 });

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { decide } from '../src/rules.js';
+import { decide,messageLanguage } from '../src/rules.js';
 import { mask,createInterpreter } from '../src/llm/groq.js';
 import { challenges } from '../scripts/challenges.js';
 import {say} from '../src/templates.js';
@@ -35,6 +35,23 @@ test('IST slots expire at noon, 16:00 and 20:00; Sundays never open',()=>{
 
 const now = Date.parse('2026-12-24T06:30:00Z');
 const fresh = () => ({reason:'CUSTOMER_NOT_REACHABLE',state:'collecting',language:'en'});
+test('latest sentence selects language; short answers keep the current language',async()=>{
+  for(const language of ['en','hi','hinglish','ta']){
+    for (const text of ['yes','ok','haan','Monday','2026-12-28','560034','१२३४५६','morning','shaam','शाम','மாலை']) {
+      assert.equal(messageLanguage({language},text),language,text);
+    }
+  }
+  const c=fresh();
+  for(const [input,language] of [['kal aa jao','hinglish'],['naalaikku vaanga','ta'],['कल आ जाओ','hi'],['Please come tomorrow','en'],['நாளை வாருங்கள்','ta']]){
+    const response=await decide(c,input,now,{});
+    assert.equal(c.language,language);
+    assert.equal(response.text,say(c,'whichSlot'));
+    assert.equal(c.draft.payload.date,'2026-12-25');
+    await decide(c,'evening',now,{});
+  }
+  const handoff=await decide(c,'agent',now,{});
+  assert.equal(handoff.text,say({language:'ta'},'handoff'));
+});
 test('40 independent scenarios cover typos, mixed scripts, revisions and unavailable days',()=>{
   assert.equal(challenges.length,40);
   assert.equal(new Set(challenges.map(x=>JSON.stringify(x.customer_turns))).size,40);

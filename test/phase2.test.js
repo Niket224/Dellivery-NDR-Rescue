@@ -135,6 +135,29 @@ test('eval routes gated; malformed bodies and absent AWBs fail safely',async t=>
   assert.equal((await post('/id/messages',{text:42})).status,400);
 });
 
+test('eval switches language on sentences, retains pending dates and uses neutral confirmations',async t=>{
+  const f=await setup([row('A','FUTURE_DELIVERY_REQUESTED','hi'),row('B','CUSTOMER_NOT_REACHABLE','hi')]);
+  f.time=Date.parse('2026-12-26T03:00:00Z');
+  const post=await http(t,f.service);
+  const start=async awb=>(await post('',{awb,tms_api_key:token})).json();
+  const a=await start('A');
+  assert.match(a.messages[0].text,/डिलीवरी/);
+  const send=async(c,text)=>(await (await post('/'+c.conversation_id+'/messages',{text})).json()).messages[0].text;
+  // Friday -> Saturday; Monday is within +3, Sunday is not eligible.
+  f.time=Date.parse('2026-12-25T03:00:00Z');
+  assert.match(await send(a,'please deliver tomorrow evening'),/Please confirm.*2026-12-26 evening/);
+  assert.match(await send(a,'kal nahi, Monday ko'),/Kaunsa slot/);
+  assert.match(await send(a,'yes'),/Kaunsa slot/);
+  assert.equal(f.writes.length,0);
+  assert.match(await send(a,'morning'),/Confirm karein.*2026-12-28 subah/);
+  assert.match(await send(a,'yes'),/Aapki request/);
+  assert.equal(f.writes[0].payload.date,'2026-12-28');
+  const b=await start('B');
+  assert.match(await send(b,'कल शाम'),/पुष्टि/);
+  assert.match(await send(b,'yes'),/अनुरोध/);
+  assert.equal((await f.store.load(b.conversation_id)).language,'hi');
+});
+
 test('both eval contracts; simultaneous yes waits for one committed write; no plaintext credentials',async t=>{
   const f = await setup();
   const post = await http(t,f.service);

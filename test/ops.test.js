@@ -49,7 +49,8 @@ test('ops auth, tenant isolation, masked history, takeover, policy and TMS deliv
   const queue=await (await request('queue')).json();
   assert.equal(queue.items.length,1);
   const chat='chat/'+id;
-  await bot.turn(id,'today morning');
+  await bot.turn(id,'naalaikku vaanga');
+  assert.equal((await (await request('queue?language=ta')).json()).items[0].language,'ta');
   assert.equal((await request(chat+'/take',{})).status,204);
   assert.deepEqual(await bot.turn(id,'yes'),[]);
   await bot.turn(id,'Green Hope phone 9000000001');

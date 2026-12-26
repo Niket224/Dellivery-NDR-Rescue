@@ -20,7 +20,7 @@ const states={resolved:'Resolved',closed:'Chat closed',optedOut:'Opted out',hand
 const outcomes={'payment-mode':'Switched to prepaid',reattempt:'Delivery rescheduled',address:'Address updated',rto:'Return confirmed','opt-out':'Messages stopped'};
 const time=at=>new Date(at).toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit',timeZone:'Asia/Kolkata'});
 const dateLabel=date=>new Date(date+'T00:00:00Z').toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short',timeZone:'UTC'});
-const tracking=t=>'AWB •••• '+t.suffix;
+const tracking=t=>t.suffix?'AWB •••• '+t.suffix:'Select to request a fresh shipment';
 async function api(path='',data) {
   const response=await fetch('/api/demo/shipments'+path,{
     method:data?'POST':'GET',headers:{'X-Demo':'1','Content-Type':'application/json'},
@@ -41,27 +41,33 @@ function choices(c) {
     hi:['नई तारीख','वापस भेजें','प्रतिनिधि से बात','आज','कल','सुबह','दोपहर','शाम'],
     ta:['வேறு நாள்','திருப்பி அனுப்பவும்','உதவியாளரிடம் பேசவும்','இன்று','நாளை','காலை','மதியம்','மாலை']
   })[c.language]||['New date','Return parcel','Talk to an agent','Today','Tomorrow','Morning','Afternoon','Evening'];
-  const allowed=questionChoices(c,{date,today,tomorrow,slots}).filter(([,value])=>{
+  const [yes,no,pay]=({
+    en:['Yes, confirm','No, change it','Pay online'],
+    hi:['हाँ, पुष्टि करें','नहीं, बदलें','ऑनलाइन भुगतान'],
+    hinglish:['Haan, confirm','Nahi, badlein','Online pay karo'],
+    ta:['ஆம், உறுதி செய்','இல்லை, மாற்றவும்','இணைய வழி கட்டணம்']
+  })[c.language]??['Yes, confirm','No, change it','Pay online'];
+  const allowed=questionChoices(c,{date,today,tomorrow,slots,yes,no,pay}).filter(([,value])=>{
     if (!c.actions || ['yes','no'].includes(value)) return true;
-    return c.actions.includes(value==='pay online'?'payment-mode':'reattempt');
+    return c.actions.includes(value===pay?'payment-mode':'reattempt');
   });
   // Brand-restricted returns go to support, never directly to TMS.
-  // Keep the button label stable across English and Hinglish. Send the
-  // localized command so a tap doesn't switch the confirmation to English.
-  const returnLabel=c.language==='hinglish'?'Return parcel':back;
-  return [...allowed,[returnLabel,back],[agent,'agent']];
+  return [...allowed,[back,back],[agent,'agent']];
 }
-function questionChoices(c,{date,today,tomorrow,slots}) {
-  const retry=[date,'reschedule'];
+function questionChoices(c,{date,today,tomorrow,slots,yes,no,pay}) {
+  const retry=[date,date];
   const now=Date.now(),remaining=c.day?available(c.day,now):[];
-  if (c.state==='confirming' && (!c.day || remaining.includes(c.slot))) return [['Yes, confirm','yes'],['No, change it','no']];
-  if (remaining.length) return remaining.map(k=>[slots[['morning','afternoon','evening'].indexOf(k)],k]);
+  if (c.state==='confirming' && (!c.day || remaining.includes(c.slot))) return [[yes,'yes'],[no,'no']];
+  if (remaining.length) return remaining.map(k=>{
+    const label=slots[['morning','afternoon','evening'].indexOf(k)];
+    return [label,label];
+  });
   if (c.day || c.choosingDay || ['whichDay','slot','clock','calls'].includes(c.question)) {
     return schedule(now).filter(d=>!c.slot||c.day||d.slots.includes(c.slot)).map(({date,offset})=>
       [offset===0?today:offset===1?tomorrow:dateLabel(date),date]);
   }
   const opening=!c.question||c.question==='opening';
-  if (opening && c.reason==='COD_NOT_READY') return [['Pay online','pay online'],retry];
+  if (opening && c.reason==='COD_NOT_READY') return [[pay,pay],retry];
   if (['address','pin'].includes(c.question)||(opening && c.reason==='ADDRESS_ISSUE')) return [];
   return [retry];
 }
@@ -154,6 +160,7 @@ function App() {
   const [selected,setSelected]=useState(null);
   const lock=useRef(false),version=useRef(0);
   function display(data,prior) {
+    setError('');
     setChat(data);setSelected(data.id);
     setList(items=>items.map(t=>t.id===(prior||data.id)?data:t));
   }
@@ -168,7 +175,8 @@ function App() {
   const open=async t=>{setSelected(t.id);setChat(null);display(await api('/'+t.id+'/open',{}));};
   const load=()=>run('list',async()=>{
     const data=await api();setList(data);
-    if(window.innerWidth>760 || mobile) await open(data.find(t=>t.id===selected)||data[0]);
+    const ready=data.find(t=>t.id===selected && t.suffix)||data.find(t=>t.suffix);
+    if(ready && (window.innerWidth>760 || mobile)) await open(ready);
   });
   useEffect(()=>{load();},[]);
   useEffect(()=>{
@@ -201,7 +209,16 @@ function App() {
       <section>
         {chat?<Thread key={chat.id} chat={chat} busy={!!busy} pending={busy==='send'} error={error}
           retry={()=>run('refresh',async()=>display(await api('/'+chat.id)))}
-          send={text=>run('send',async()=>display(await api('/'+chat.id+'/messages',{text})))}
+          send={text=>run('send',async()=>{
+            try { display(await api('/'+chat.id+'/messages',{text})); }
+            catch(error) {
+              // The write may have committed before the response was lost. Read
+              // the durable state, never resubmit the customer's confirmation.
+              const current=await api('/'+chat.id).catch(()=>null);
+              if (!current || (current.state===chat.state && current.messages.length===chat.messages.length)) throw error;
+              display(current);
+            }
+          })}
           fresh={()=>setMode('fresh')} back={()=>setMobile(false)}/>:
           <div className="loading">{busy?<><LoaderCircle className="spin"/>Opening chat…</>:<>
             <MessageCircle/>{error||'Select a shipment'}<button onClick={()=>{setMobile(false);load();}}>Reload shipments</button></>}</div>}

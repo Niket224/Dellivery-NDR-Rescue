@@ -15,9 +15,9 @@ for (const locale of ['hi','ta']) {
   });
 }
 const slots = {
-  morning: /\bmorning\b|\bsubah\b|सुबह|காலை/,
-  afternoon: /\bafternoon\b|\bdopahar\b|दोपहर|மதியம்/,
-  evening: /\bevening\b|\bshaam\b|शाम|மாலை/,
+  morning: /\b(?:morning|subah|kaalai|kalai)\b|सुबह|காலை/,
+  afternoon: /\b(?:afternoon|dopahar|madh?iyam)\b|दोपहर|மதியம்/,
+  evening: /\b(?:evening|shaam|maalai|malai)\b|शाम|மாலை/,
 };
 
 function normalize(text) {
@@ -68,7 +68,10 @@ function collectAddress(raw, prior, city) {
 // Parse only an entire date/slot expression. A date embedded in narrative,
 // negation, or a correction is evidence for the interpreter, not a decision.
 function simpleSchedule(t, now) {
-  const value = t.replace(/^(?:please |actually )/,'').replace(/ please$/,'');
+  const value = t.replace(/^(?:please |actually )/,'').replace(/(?: please| ko)$/,'')
+    .replace(/^(?:please )?(?:deliver|come|redeliver|bring it)(?: on)? /,'')
+    .replace(/ (?:aa jao|aao|bhejo|vaanga|vanga|வாருங்கள்|आ जाओ)$/u,'')
+    .replace(/\bnaa?lai(?:kku|ki)?\b/gu,'நாளை').replace(/\b(?:indru|innaikku)\b/g,'இன்று');
   const slot = Object.keys(slots).find(k => slots[k].test(value));
   const rawDay = (slot ? value.replace(slots[slot],'') : value).trim();
   const day = weekdayForms.get(rawDay) ?? rawDay;
@@ -77,11 +80,17 @@ function simpleSchedule(t, now) {
   return {date:dateOf(day,now),slot};
 }
 
-function language(c,t) {
+export function messageLanguage(c,raw) {
+  const t=normalize(raw);
+  const day=weekdayForms.get(t)??t;
+  if (/^(?:yes|y|no|nope|ok(?:ay)?|confirm|sure|haan|han|ji|nahi|nahin|हाँ|हां|जी|नहीं|ஆம்|சரி|இல்லை|stop|agent|human|cancel|[\p{N}\s/:+.-]+)$/u.test(t)
+      || weekdays.includes(day) || /^(?:today|tomorrow|day after tomorrow|kal|parson?|aaj|आज|कल|परसों|இன்று|நாளை|நாளை மறுநாள்|naa?lai(?:kku|ki)?)$/u.test(t)
+      || Object.values(slots).some(re=>t.match(re)?.[0]===t)) return c.language;
   if (/\p{Script=Devanagari}/u.test(t)) return 'hi';
   if (/\p{Script=Tamil}/u.test(t)) return 'ta';
-  if (/\b([wv]ap[ai]s|kar|kardo|baat|haan|nahi|nahin|chahiye|kal|parso|aaj|bhej|galat|karo|sahi|kya|ghar|hai|tha|ko|ka|se|mat)\b/.test(t)) return 'hinglish';
-  if (/\b(tomorrow|today|please|yes|want|ordered|delivery|return|calling)\b/.test(t)) return 'en';
+  if (/\b(?:naa?lai(?:kku|ki)?|indru|innaikku|vaanga|vanga|vendam|venum|vendum|varunga|anuppunga|pannunga|illainga|mudiyuma|pesanum|kaalai|maalai|madh?iyam)\b/.test(t)) return 'ta';
+  if (/\b([wv]ap[ai]s|wapsi|kar|kardo|baat|haan|nahi|nahin|chahiye|kal|parso|aaj|bhej|bhejo|galat|karo|sahi|kya|ghar|hai|tha|ko|ka|se|mat|aao|jao|mujhe|mera|meri|din|shaam|subah|dopahar|karen|karo|kijiye|paisa|paise|kahan|kab|kya|nehi|naya)\b/.test(t)) return 'hinglish';
+  if (/\b[a-z]+\s+[a-z]+|\b(?:today|tomorrow|please|help|reschedule|delivery|return|calling|cancelled)\b/.test(t)) return 'en';
   return c.language;
 }
 
@@ -123,7 +132,7 @@ export async function decide(c,raw,now,tms,interpreter) {
 
 async function interpretTurn(c,raw,now,tms,interpreter) {
   const t = normalize(raw);
-  const detected=language(c,t);
+  const detected=messageLanguage(c,t);
   if (!c.languages || c.languages.includes(detected)) c.language=detected;
   const reply = key => ({text:say(c,key),question:key});
   const menu=['redirect','terms'].includes(c.question) ||
@@ -174,13 +183,12 @@ async function interpretTurn(c,raw,now,tms,interpreter) {
     }
     return {write:old};
   }
+  if (yes && old?.action==='reattempt') return askSchedule(old.payload);
   if (yes || /^(no|nope|nahi|नहीं|இல்லை)$/.test(t)) return {text:opening(c),question:'opening'};
   if (requestsAgent(t,menu || c.question==='opening')) return finish('handoff');
-  if (menu || c.question==='opening') {
-    if (/^(?:new date|another day|naya din|nayi date|नई तारीख|வேறு நாள்)$/.test(t)) {
+  if (/^(?:new date|another day|naya din|nayi date|नई तारीख|வேறு நாள்)$/u.test(t)) {
       c.choosingDay=true;
       return reply('whichDay');
-    }
   }
   const simple=simpleSchedule(t,now);
   // Complete a slot-first request, but never carry a slot from a replaced day.
@@ -219,7 +227,7 @@ async function interpretTurn(c,raw,now,tms,interpreter) {
 
   // Explicit commands, not substring matches. Ambiguous messages below never
   // inherit consent or a previous time slot.
-  if (/^(?:please )?(?:pay online|switch to prepaid|ஆன்லைனில் செலுத்தலாமா)$/.test(t)) return propose('payment-mode',{mode:'prepaid'});
+  if (/^(?:please )?(?:pay online|switch to prepaid|online pay karo|ऑनलाइन भुगतान|ஆன்லைனில் செலுத்தலாமா|இணைய வழி கட்டணம்)$/.test(t)) return propose('payment-mode',{mode:'prepaid'});
   if (/^(?:please )?(?:(?:send|deliver|bring) (?:it|my order|the parcel) again|try again|(?:i want to |please )?reschedule|i need another delivery date)$/.test(t)) {
     c.choosingDay=true;
     return reply('whichDay');

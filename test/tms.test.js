@@ -70,6 +70,22 @@ test('rolling quota counts retries, not just logical requests', async () => {
   assert.equal(calls[60].time, 120_000);
 });
 
+test('background quota wait yields immediately to a customer read and write',async()=>{
+  let now=0;
+  const waiting=Promise.withResolvers(),release=Promise.withResolvers();
+  const queue=new RequestQueue(()=>now,()=>{waiting.resolve();return release.promise;});
+  for(let i=0;i<24;i++) await queue.submit(false,()=>{},true);
+  const order=[];
+  const poll=queue.submit(false,()=>order.push('poll'),true);
+  await waiting.promise;
+  await Promise.all([queue.submit(false,()=>order.push('pin')),queue.submit(true,()=>order.push('booking'))]);
+  assert.deepEqual(order,['booking','pin']);
+  now=60000;
+  release.resolve();
+  await poll;
+  assert.deepEqual(order,['booking','pin','poll']);
+});
+
 test('pending writes precede queued reads; concurrent calls share the limit', async () => {
   const { client, calls } = harness();
   await Promise.all([...Array.from({ length: 31 }, () => client.getShipment('A')), client.optOut('B', 'k')]);

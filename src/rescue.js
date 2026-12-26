@@ -1,6 +1,6 @@
 import { HOUR } from './models.js';
 import { available } from './schedule.js';
-import { decide, isStop } from './rules.js';
+import { decide, isStop, messageLanguage } from './rules.js';
 import { confirmation, opening, say } from './templates.js';
 import { createTmsClient, outcomeKey, TmsError } from './tms/client.js';
 import { mask } from './llm/groq.js';
@@ -77,6 +77,9 @@ export function rescue(store, { client = key => createTmsClient({key}), now = Da
       if (c.state === 'optedOut' || await store.suppressed(c)) return [];
       const stop = isStop(input);
       if (!stop && c.takenOver) {
+        await store.refreshPolicy(c);
+        const detected=messageLanguage(c,input);
+        if (!c.languages || c.languages.includes(detected)) c.language=detected;
         await store.save(c,new Date(now()),{input,type:'during_takeover'});
         return [];
       }
@@ -171,7 +174,7 @@ export function rescue(store, { client = key => createTmsClient({key}), now = Da
   function poll(key) {
     if (scan) return scan;
     scan = (async () => {
-      for await (const page of client(key).ndrPages()) {
+      for await (const page of client(key).ndrPages({background:true})) {
         await store.startPage(page.data,key,new Date(now()),'inbox');
       }
     })().finally(() => { scan = null; });
@@ -180,7 +183,7 @@ export function rescue(store, { client = key => createTmsClient({key}), now = Da
   async function verifyDelivery(key) {
     const c=await store.nextCheck(key,new Date(now()));
     if (!c) return;
-    const shipment=await client(key).getShipment(c.awb);
+    const shipment=await client(key).getShipment(c.awb,true);
     if (shipment.awb===c.awb && shipment.status?.toLowerCase()==='delivered') {
       await store.delivered(c,new Date(now()));
     }
