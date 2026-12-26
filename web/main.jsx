@@ -6,6 +6,7 @@ import {Package, PhoneMissed, MapPin, Wallet, CalendarClock, PackageX, ArrowLeft
 import parcel from './parcel.svg';
 import './style.css';
 import Ops from './ops.jsx';
+import {schedule,available} from '../src/schedule.js';
 
 const reasons={
   CUSTOMER_NOT_REACHABLE:['Customer unreachable',PhoneMissed,'peach'],
@@ -34,27 +35,35 @@ function Logo() {
   return <span className="logo"><Package size={24} strokeWidth={2.1}/></span>;
 }
 function choices(c) {
-  if (!c.actions) return allChoices(c);
-  const allowed=allChoices(c).filter(([,value])=>{
-    if (['yes','no','agent'].includes(value)) return true;
-    const action=value==='return it'?'rto':value==='pay online'?'payment-mode':'reattempt';
-    return c.actions.includes(action);
+  const [date,back,agent,today,tomorrow,...slots]=({
+    en:['New date','Return parcel','Talk to an agent','Today','Tomorrow','Morning','Afternoon','Evening'],
+    hinglish:['Naya din','Parcel wapas','Agent se baat','Aaj','Kal','Subah','Dopahar','Shaam'],
+    hi:['नई तारीख','वापस भेजें','प्रतिनिधि से बात','आज','कल','सुबह','दोपहर','शाम'],
+    ta:['வேறு நாள்','திருப்பி அனுப்பவும்','உதவியாளரிடம் பேசவும்','இன்று','நாளை','காலை','மதியம்','மாலை']
+  })[c.language]||['New date','Return parcel','Talk to an agent','Today','Tomorrow','Morning','Afternoon','Evening'];
+  const allowed=questionChoices(c,{date,today,tomorrow,slots}).filter(([,value])=>{
+    if (!c.actions || ['yes','no'].includes(value)) return true;
+    return c.actions.includes(value==='pay online'?'payment-mode':'reattempt');
   });
-  return allowed.length?allowed:[['Talk to support','agent']];
+  // Brand-restricted returns go to support, never directly to TMS.
+  // Keep the button label stable across English and Hinglish. Send the
+  // localized command so a tap doesn't switch the confirmation to English.
+  const returnLabel=c.language==='hinglish'?'Return parcel':back;
+  return [...allowed,[returnLabel,back],[agent,'agent']];
 }
-function allChoices(c) {
-  if (c.state==='confirming') return [['Yes, confirm','yes'],['No, change it','no']];
-  if (c.day) return ['Morning','Afternoon','Evening'].map(x=>[x,x.toLowerCase()]);
-  if (!c.choosingDay && c.reason==='COD_NOT_READY') return [['Pay online','pay online'],['Try another day','I need another delivery date']];
-  if (!c.choosingDay && c.reason==='CUSTOMER_REFUSED') return [['Return parcel','return it'],['Try again','I want to reschedule']];
-  if (!c.choosingDay && c.reason==='ADDRESS_ISSUE') return [['Talk to support','agent']];
-  const now=Date.now()+330*60000;
-  return [0,1,2,3].flatMap(n=>{
-    const day=new Date(now+n*86400000);
-    if(day.getUTCDay()===0) return [];
-    const iso=day.toISOString().slice(0,10);
-    return [[n===0?'Today':n===1?'Tomorrow':dateLabel(iso),iso]];
-  });
+function questionChoices(c,{date,today,tomorrow,slots}) {
+  const retry=[date,'reschedule'];
+  const now=Date.now(),remaining=c.day?available(c.day,now):[];
+  if (c.state==='confirming' && (!c.day || remaining.includes(c.slot))) return [['Yes, confirm','yes'],['No, change it','no']];
+  if (remaining.length) return remaining.map(k=>[slots[['morning','afternoon','evening'].indexOf(k)],k]);
+  if (c.day || c.choosingDay || ['whichDay','slot','clock','calls'].includes(c.question)) {
+    return schedule(now).filter(d=>!c.slot||c.day||d.slots.includes(c.slot)).map(({date,offset})=>
+      [offset===0?today:offset===1?tomorrow:dateLabel(date),date]);
+  }
+  const opening=!c.question||c.question==='opening';
+  if (opening && c.reason==='COD_NOT_READY') return [['Pay online','pay online'],retry];
+  if (['address','pin'].includes(c.question)||(opening && c.reason==='ADDRESS_ISSUE')) return [];
+  return [retry];
 }
 
 function Ticket({ticket,selected,onClick,disabled}) {
@@ -83,6 +92,11 @@ function Info({mode,onClose,onFresh}) {
 }
 
 function Thread({chat,busy,pending,send,error,retry,back,fresh}) {
+  const [,tick]=useState(0);
+  useEffect(()=>{
+    const timer=setInterval(()=>tick(n=>n+1),1000);
+    return ()=>clearInterval(timer);
+  },[]);
   const end=useRef(null),input=useRef(null);
   const [draft,setDraft]=useState('');
   const last=chat.messages.at(-1);

@@ -1,7 +1,6 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { outcomeKey } from './tms/client.js';
 import { opening } from './templates.js';
-import { mask } from './llm/groq.js';
 
 export const HOUR = 3600000;
 export function vault(hex) {
@@ -68,7 +67,7 @@ export async function models(db, secret) {
   function message(c,sender,text,at) {
     const id = randomUUID();
     const sensitive = sender==='agent' && c.draft?.action==='address' && c.state==='confirming';
-    return { _id:id, conversation:c._id, sender, at, maskedText:sensitive?'[MASK]':mask(text,c), sensitive,
+    return { _id:id, conversation:c._id, sender, at, sensitive,
       turn:c.version, body:box.seal(text,id) };
   }
   const identity = c => ({tenant:c.tenant,phoneHash:c.phoneHash});
@@ -197,7 +196,8 @@ export async function models(db, secret) {
       const {date,slot}=box.open(done.payload,done._id);
       Object.assign(result,{date,slot});
     }
-    return {state,language:c.language,messages:transcript,result,choosingDay:c.choosingDay,actions:c.actions,
+    return {state,language:c.language,messages:transcript,result,question:c.question,choosingDay:c.choosingDay,actions:c.actions,
+      slot:c.draft?.action==='reattempt'?c.draft.payload.slot:undefined,
       day:c.draft?.action==='reattempt'?c.draft.payload.date:undefined};
   }
   return { startPage,load,save,suppressed,demoView,

@@ -21,7 +21,7 @@ test('reported rescues require verified delivery; costs, median, returns and dup
 });
 
 test('ops auth, tenant isolation, masked history, takeover, policy and TMS delivery verification',{timeout:60000},async t=>{
-  const replica=await MongoMemoryReplSet.create({replSet:{count:1}});
+  const replica=await MongoMemoryReplSet.create({instanceOpts:[{launchTimeout:45000}],replSet:{count:1}});
   const client=await MongoClient.connect(replica.getUri());
   t.after(async()=>{await client.close();await replica.stop();});
   const db=client.db('desk'),store=await models(db,randomBytes(32).toString('hex'));

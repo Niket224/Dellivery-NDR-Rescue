@@ -1,4 +1,5 @@
 import { queueFor } from './queue.js';
+import { available } from '../schedule.js';
 import { createHash } from 'node:crypto';
 
 // An NDR identifies one failed attempt. Never include mutable payload fields,
@@ -8,15 +9,8 @@ export function outcomeKey(awb, ndrId, action) {
   return createHash('sha256').update(JSON.stringify(['ndr-v1', ...identity])).digest('hex');
 }
 
-const DAY = 86_400_000;
-const IST = 330 * 60_000;
-
 export function validateSlot(date, slot, now) {
-  const today = Math.floor((now + IST) / DAY) * DAY;
-  const target = new Date(date + 'T00:00:00Z');
-  if (!Number.isFinite(+target) || target.toISOString().slice(0, 10) !== date ||
-      target < today || target > today + 3 * DAY || target.getUTCDay() === 0 ||
-      !['morning', 'afternoon', 'evening'].includes(slot)) {
+  if (!available(date,now).includes(slot)) {
     throw new RangeError('Invalid re-attempt date or slot');
   }
 }

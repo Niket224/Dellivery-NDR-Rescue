@@ -16,7 +16,7 @@ let replica, mongo, seq = 0;
 const origin = Date.parse('2026-12-23T18:30:00Z');
 const token = 'private-test-credential';
 before(async () => {
-  replica = await MongoMemoryReplSet.create({replSet:{count:1}});
+  replica = await MongoMemoryReplSet.create({instanceOpts:[{launchTimeout:45000}],replSet:{count:1}});
   mongo = await MongoClient.connect(replica.getUri());
 });
 after(async () => { await mongo?.close(); await replica?.stop(); });
@@ -52,6 +52,69 @@ async function setup(rows=[row('A')], interpreter) {
   fixture.open = async (awb='A') => (await fixture.service.start(awb,token)).conversation_id;
   return fixture;
 }
+
+test('support menu survives restarts, stops after two prompts and cannot write',async()=>{
+  const f=await setup([row('A','FUTURE_DELIVERY_REQUESTED','hinglish'),row('B')]);
+  const id=await f.open();
+  for (let i=0;i<2;i++) {
+    await rescue(f.store,f.options).turn(id,'???');
+    assert.equal((await f.store.demoView(id)).question,'redirect');
+  }
+  await rescue(f.store,f.options).turn(id,'???');
+  assert.equal((await f.store.demoView(id)).state,'handoff');
+  const second=await f.open('B');
+  await f.service.turn(second,'???');
+  await f.service.turn(second,'baat');
+  assert.equal((await f.store.load(second)).state,'handoff');
+  assert.equal(await f.db.collection('timelineEvents').countDocuments({type:'handoff'}),2);
+  assert.equal(f.writes.length,0);
+});
+
+test('a slot that closes before confirmation cannot be booked',async()=>{
+  const f=await setup();
+  const id=await f.open();
+  f.time=origin+12*HOUR-1;
+  await f.service.turn(id,'today morning');
+  f.time++;
+  await f.service.turn(id,'yes');
+  const view=await f.store.demoView(id);
+  assert.equal(view.question,'whichSlot');
+  assert.doesNotMatch(view.messages.at(-1).text,/morning/i);
+  f.time=origin+20*HOUR;
+  await f.service.turn(id,'today evening');
+  assert.equal((await f.store.demoView(id)).question,'whichDay');
+  assert.equal(f.writes.length,0);
+});
+
+test('cash-not-ready: repeated return requests hand off instead of a third confirmation',async()=>{
+  const f=await setup([row('A','COD_NOT_READY')],{interpret:()=>assert.fail('unexpected Groq call')});
+  const id=await f.open();
+  for(const text of ['wapas','wapis kardo','cancel']){
+    await rescue(f.store,f.options).turn(id,text);
+  }
+  const view=await f.store.demoView(id);
+  assert.equal(view.state,'handoff');
+  assert.equal(view.messages.filter(m=>m.sender==='agent' && m.text.includes('Parcel wapas')).length,2);
+  assert.match(view.messages.at(-1).text,/agent/);
+  await f.service.turn(id,'yes');
+  assert.equal(f.writes.length,0);
+});
+
+test('cancel discards a date; explicit return then yes produces exactly one RTO',async()=>{
+  const f=await setup();
+  const id=await f.open();
+  await f.service.turn(id,'tomorrow morning');
+  await f.service.turn(id,'cancel');
+  const c=await f.store.load(id);
+  assert.equal(c.question,'redirect');
+  assert.equal(c.draft,undefined);
+  await f.service.turn(id,'yes');
+  await f.service.turn(id,'tomorrow afternoon');
+  await f.service.turn(id,'cancel my order');
+  assert.equal(f.writes.length,0);
+  await Promise.all([f.service.turn(id,'yes'),f.service.turn(id,'yes')]);
+  assert.deepEqual(f.writes.map(w=>w.action),['rto']);
+});
 
 async function http(t,service,enabled=true) {
   const server = createApp(service,enabled).listen(0,'127.0.0.1');

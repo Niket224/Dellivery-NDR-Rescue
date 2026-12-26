@@ -10,7 +10,7 @@ import {rescue} from '../src/rescue.js';
 import {demoRouter} from '../src/demo.js';
 
 test('browser sandbox isolates chats, masks PII, preserves opt-outs, and limits requests',async t=>{
-  const replica=await MongoMemoryReplSet.create({replSet:{count:1}});
+  const replica=await MongoMemoryReplSet.create({instanceOpts:[{launchTimeout:45000}],replSet:{count:1}});
   const client=await MongoClient.connect(replica.getUri());
   t.after(async()=>{await client.close();await replica.stop();});
   const secret=randomBytes(32).toString('hex'), key='private-fixture';

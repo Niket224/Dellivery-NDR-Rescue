@@ -42,4 +42,6 @@ Keep secrets only in Render environment variables. Do not commit `.env`, local M
 
 ## Known limits
 
+Name masking is heuristic. It can miss unfamiliar names embedded in ordinary text, especially without an introduction or a match in the shipment record. It can also mistake short phrases for names and ask for clarification. The privacy tests cover specific examples in four languages, not every possible name. Use fictional details in the demo.
+
 Rescue metrics require a later TMS `delivered` status; a scheduled re-attempt is not delivery. Ops sessions are in-memory and should be replaced with a shared session store before multi-instance scaling. Groq rate limits or outages intentionally hand conversations to ops. Deployment and production observability are not included here.

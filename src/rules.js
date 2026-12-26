@@ -1,6 +1,7 @@
 import { validateSlot } from './tms/client.js';
+import { available } from './schedule.js';
 import { confirmation, opening, say } from './templates.js';
-import { mask, localAddress } from './llm/groq.js';
+import { mask, localAddress, hasContent } from './llm/privacy.js';
 
 const weekdays = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
 // Weekday names are calendar data, independent of the provider's translation.
@@ -79,16 +80,54 @@ function simpleSchedule(t, now) {
 function language(c,t) {
   if (/\p{Script=Devanagari}/u.test(t)) return 'hi';
   if (/\p{Script=Tamil}/u.test(t)) return 'ta';
-  if (/\b(haan|nahi|chahiye|kal|parso|aaj|bhej|galat|karo|sahi|kya|ghar|hai|tha|ko|ka|se|mat)\b/.test(t)) return 'hinglish';
+  if (/\b([wv]ap[ai]s|kar|kardo|baat|haan|nahi|nahin|chahiye|kal|parso|aaj|bhej|galat|karo|sahi|kya|ghar|hai|tha|ko|ka|se|mat)\b/.test(t)) return 'hinglish';
   if (/\b(tomorrow|today|please|yes|want|ordered|delivery|return|calling)\b/.test(t)) return 'en';
   return c.language;
 }
 
+// Match a complete command, never a keyword inside a condition or negation.
+function returnCommand(t) {
+  const command=t.replace(/^please | please$/g,'').replace(/\bkar\s*do\b/g,'kardo');
+  return /^(?:return|cancel)(?: it| (?:my |the |this )?(?:order|parcel|package))?$/.test(command) ||
+    /^(?:(?:order|parcel|package) )?(?:[wv]ap[ai]s|return|cancel)(?: kardo| karo| bhej do| bhejo)?$/.test(command) ||
+    /^(?:mujhe )?(?:(?:ye|yeh|mera) )?(?:(?:parcel|order) )?nahin? chahiye$/.test(command) ||
+    /^(?:कृपया )?(?:(?:पार्सल|ऑर्डर) )?(?:वापस|रद्द)(?: कर दो| करें| करो| भेजें| भेज दो)?$|^(?:मुझे )?नहीं चाहिए$/u.test(command) ||
+    /^(?:பார்சலை(?:த்)? )?(?:திருப்பி அனுப்ப(?:வும்|ுங்கள்)|ரத்து செய்(?:யுங்கள்|யவும்)?|வேண்டாம்)$/u.test(command) ||
+    /^i (?:don't|do not|no longer) (?:want|need) (?:it|this|the parcel|my order|this order)(?: anymore)?$/.test(command);
+}
+
+function requestsAgent(t,menu) {
+  if (menu && /^(?:baat|talk|speak|call|बात|कॉल|பேச|பேசணும்|அழைப்பு)$/.test(t)) return true;
+  return /^(?:please )?(?:(?:i (?:want|need|would like) to )?(?:talk to |speak to |connect me to )?(?:an? )?(?:agent|human|human agent|supervisor|representative|person)|call me(?: back)?|call karo|(?:mujhe )?(?:agent|insaan|support) se baat(?: karni hai| karao)?|(?:मुझे )?(?:एजेंट|प्रतिनिधि|इंसान) से बात(?: करनी है| कराएं| करें)?|प्रतिनिधि|एजेंट|कॉल करो|कॉल करें|फोन करो|बात करनी है|உதவியாளர்|முகவர்|ஏஜென்ட்|(?:உதவியாளரிடம்|முகவரிடம்|ஏஜெண்டிடம்|மனிதரிடம்) பேச(?: வேண்டும்|வும்|ணும்)?|அழைக்கவும்|என்னை அழைக்கவும்)(?: please)?$/u.test(t);
+}
+
+// Persist question identity separately from localized prose and the original NDR.
 export async function decide(c,raw,now,tms,interpreter) {
+  const previous=c.question;
+  const priorDraft=c.draft;
+  const result=await interpretTurn(c,raw,now,tms,interpreter);
+  const question=result.write?undefined:c.state==='confirming'?'confirm':result.question;
+  c.question=question;
+  c.unclear=question==='redirect' ? (c.unclear||0)+1 : 0;
+  const sameDraft=question!=='confirm'||JSON.stringify(priorDraft)===JSON.stringify(c.draft);
+  c.repeats=question && previous===question && sameDraft ? (c.repeats||1)+1 : 1;
+  if (c.unclear>=3 || c.repeats>2) {
+    c.state='handoff';
+    delete c.draft;
+    delete c.choosingDay;
+    delete c.question;
+    return {text:say(c,'handoff')};
+  }
+  return result;
+}
+
+async function interpretTurn(c,raw,now,tms,interpreter) {
   const t = normalize(raw);
   const detected=language(c,t);
   if (!c.languages || c.languages.includes(detected)) c.language=detected;
-  const reply = key => ({text:say(c,key)});
+  const reply = key => ({text:say(c,key),question:key});
+  const menu=['redirect','terms'].includes(c.question) ||
+    (!c.question && !c.choosingDay && !c.draft && !['ADDRESS_ISSUE','COD_NOT_READY'].includes(c.reason));
   const old = c.draft;
   delete c.choosingDay;
   const confirming = c.state==='confirming';
@@ -103,8 +142,13 @@ export async function decide(c,raw,now,tms,interpreter) {
     const prior = merge && old?.action==='reattempt' ? old.payload : {};
     const payload={date:date??prior.date,slot:slot??prior.slot,note:''};
     if (payload.date) {
-      try { validateSlot(payload.date,payload.slot||'morning',now); }
-      catch { c.choosingDay=true; return reply('whichDay'); }
+      const remaining=available(payload.date,now);
+      if (!remaining.length) { c.choosingDay=true; return reply('whichDay'); }
+      if (payload.slot && !remaining.includes(payload.slot)) delete payload.slot;
+      if (!payload.slot && remaining.length<3) {
+        c.draft={action:'reattempt',payload};
+        return {question:'whichSlot',text:say(c,'remaining')+' '+remaining.map(k=>say(c,k)).join(' / ')};
+      }
     }
     if (!payload.date || !payload.slot) {
       c.draft={action:'reattempt',payload};
@@ -118,16 +162,26 @@ export async function decide(c,raw,now,tms,interpreter) {
     return reply(key);
   }
   if (isStop(raw)) return {write:{action:'opt-out',payload:{}}};
+  if (confirming && old?.action==='reattempt' && /^(?:please )?cancel(?: please)?$/.test(t)) {
+    return reply('redirect');
+  }
+  if (returnCommand(t)) return propose('rto',{reason:'Customer confirmed refusal'});
   const yes=/^(yes|y|ok(?:ay)?|confirm|sure|haan|han|हाँ|हां|जी|ஆம்|சரி)(?:[,\s]+(?:correct|please|confirm|sahi hai|ji|सही है|சரி|करें))?$/.test(t);
   if (yes && confirming && old) {
     if (old.action==='reattempt') {
       try { validateSlot(old.payload.date,old.payload.slot,now); }
-      catch { return reply('slot'); }
+      catch { return askSchedule({date:old.payload.date}); }
     }
     return {write:old};
   }
-  if (yes || /^(no|nope|nahi|नहीं|இல்லை)$/.test(t)) return {text:opening(c)};
-  if (/^(?:please )?(?:talk to |speak to |connect me to )?(?:an? )?(?:agent|human|supervisor|प्रतिनिधि)(?: please)?$/.test(t)) return finish('handoff');
+  if (yes || /^(no|nope|nahi|नहीं|இல்லை)$/.test(t)) return {text:opening(c),question:'opening'};
+  if (requestsAgent(t,menu || c.question==='opening')) return finish('handoff');
+  if (menu || c.question==='opening') {
+    if (/^(?:new date|another day|naya din|nayi date|नई तारीख|வேறு நாள்)$/.test(t)) {
+      c.choosingDay=true;
+      return reply('whichDay');
+    }
+  }
   const simple=simpleSchedule(t,now);
   // Complete a slot-first request, but never carry a slot from a replaced day.
   if (simple) return askSchedule(simple,!simple.date || !old?.payload.date);
@@ -166,9 +220,6 @@ export async function decide(c,raw,now,tms,interpreter) {
   // Explicit commands, not substring matches. Ambiguous messages below never
   // inherit consent or a previous time slot.
   if (/^(?:please )?(?:pay online|switch to prepaid|ஆன்லைனில் செலுத்தலாமா)$/.test(t)) return propose('payment-mode',{mode:'prepaid'});
-  if (/^(?:please )?(?:(?:return|cancel) (?:it|my order|the parcel)|i (?:don't|do not|no longer) (?:want|need) (?:it|this|the parcel|my order|this order)(?: anymore)?)$/.test(t)) {
-    return propose('rto',{reason:'Customer confirmed refusal'});
-  }
   if (/^(?:please )?(?:(?:send|deliver|bring) (?:it|my order|the parcel) again|try again|(?:i want to |please )?reschedule|i need another delivery date)$/.test(t)) {
     c.choosingDay=true;
     return reply('whichDay');
@@ -179,10 +230,10 @@ export async function decide(c,raw,now,tms,interpreter) {
     return reply('address');
   }
   if (/^(?:why|how come|what happened|what was the reason)\b.*\b(?:deliver(?:y|ed)?|attempt|refus(?:al|ed)|declined|parcel|order)\b/.test(t)) {
-    return {text:opening(c)};
+    return {text:opening(c),question:'opening'};
   }
   const masked=mask(raw,c);
-  if (!interpreter || !masked.replaceAll('[MASK]','').trim()) return reply('redirect');
+  if (!interpreter || !hasContent(masked)) return reply('redirect');
   const hint=await interpreter.interpret(masked);
   if (hint.intent==='handoff') return finish('handoff');
   // These constraints can only request clarification, never authorize an action.
@@ -203,7 +254,7 @@ export async function decide(c,raw,now,tms,interpreter) {
   if (confirming && negated && hint.intent!=='reschedule') return reply('redirect');
   // A single ambiguous word or an isolated keyword left after masking
   // cannot create a draft, even if the provider returns a confident label.
-  if (masked.split(' ').filter(w=>w!=='[MASK]').length<2) return reply('redirect');
+  if ((masked.replaceAll('[MASK]','').match(/[\p{L}\p{M}]+/gu)??[]).length<2) return reply('redirect');
   if (hint.intent==='human') return finish('handoff');
   if (hint.intent==='terms') return reply('terms');
   if (hint.intent==='abuse') return finish('closed');

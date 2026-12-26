@@ -2,6 +2,7 @@ import express from 'express';
 import {randomBytes,timingSafeEqual,createHash} from 'node:crypto';
 import {HOUR} from './models.js';
 import {humanOptions} from './rescue.js';
+import {maskPrivate} from './llm/groq.js';
 
 const defaults={tone:'standard',languages:['en','hinglish','hi','ta'],actions:['reattempt','address','payment-mode','rto']};
 const digest=value=>createHash('sha256').update(value).digest();
@@ -86,7 +87,7 @@ export function opsRouter(db,store,service,env=process.env) {
       db.collection('timelineEvents').find({tenant,awb:c.awb},{projection:{_id:0,type:1,at:1}}).sort({at:1}).toArray(),
     ]);
     res.json({messages:messages.map(m=>({sender:m.sender,at:m.at,
-      text:m.sensitive?'•••':m.maskedText.replace(/(?:\[MASK\]\s*)+/g,'••• ')})),timeline,options:humanOptions(c)});
+      text:maskPrivate(store.messageText(m),c)})),timeline,options:humanOptions(c)});
   });
   router.post('/chat/:id/:action',async(req,res)=>{
     const reply = req.params.action==='reply' ?

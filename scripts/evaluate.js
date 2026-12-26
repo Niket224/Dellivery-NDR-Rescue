@@ -14,7 +14,7 @@ const pilot = readFileSync('docs/pilot/sample_conversations.jsonl','utf8').trim(
 if (pilot.length !== 300 || challenges.length !== 40) throw Error('Unexpected sample count');
 const fixtures = [...pilot,...challenges];
 const version = createHash('sha256').update(JSON.stringify(fixtures)+process.env.GROQ_MODEL);
-for (const path of [...['en','hi','hinglish','ta'].map(lang=>'src/llm/words/'+lang+'.txt'),'src/llm/groq.js','src/rules.js','src/rescue.js','src/templates.js','src/models.js','scripts/evaluate.js']) {
+for (const path of ['src/llm/privacy.js','src/llm/groq.js','src/rules.js','src/schedule.js','src/rescue.js','src/templates.js','src/models.js','scripts/evaluate.js']) {
   version.update(readFileSync(path));
 }
 mkdirSync('.local',{recursive:true});

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mask,createInterpreter} from '../src/llm/groq.js';
+import {mask,maskPrivate,createInterpreter} from '../src/llm/groq.js';
 import {decide} from '../src/rules.js';
 import {say} from '../src/templates.js';
 
@@ -15,7 +15,7 @@ test('refused parcel: return, retry, available day, unavailable day and explanat
     const c=refused();
     const reply=await decide(c,text,now,{},{
       interpret:async masked=>{
-        assert.equal(masked,'i was not at home can you come tomorrow');
+        assert.equal(masked,text);
         return {intent:'reschedule',day:'tomorrow',slot:null};
       },
     });
@@ -111,4 +111,21 @@ test('calendar evidence overrides wrong or missing model offsets without bypassi
     assert.equal(c.draft,undefined);
     assert.equal((await decide(c,'yes',now,{})).write,undefined);
   }
+});
+
+test('ops display masking preserves readable sentences in all four languages',()=>{
+  const cases=[
+    ['Please deliver tomorrow to Aarav Sharma at 88 Fixture Road, pincode 110001.','Please deliver tomorrow to ••• at •••, pincode •••.','Aarav Sharma','Fixture City'],
+    ['Kal Rohan ke ghar, 19 Lotus Nagar, 560001 par bhejna.','Kal ••• ke ghar, •••, ••• par bhejna.','Rohan','Lotus Nagar'],
+    ['कृपया आशा वर्मा को 22 कमल रोड, पिनकोड 400001 पर भेजें।','कृपया ••• को •••, पिनकोड ••• पर भेजें।','आशा वर्मा','कमल रोड'],
+    ['மலர் அவர்களுக்கு 7 தாமரை தெரு, அஞ்சல் குறியீடு 600001 அனுப்புங்கள்.','••• அவர்களுக்கு •••, அஞ்சல் குறியீடு ••• அனுப்புங்கள்.','மலர்','தாமரை தெரு'],
+  ];
+  for(const [input,expected,name,address] of cases){
+    const result=maskPrivate(input,{customerName:name,address:{line1:address}});
+    assert.equal(result,expected);
+    assert.doesNotMatch(result,/Aarav|Rohan|आशा|மலர்|Fixture Road|Lotus Nagar|कमल रोड|தாமரை தெரு|110001|560001|400001|600001/u);
+    assert.ok(result.length>20);
+  }
+  const bot='We missed you. Choose a day from today through the next 3 days, except Sunday.';
+  assert.equal(maskPrivate(bot,{}),bot);
 });

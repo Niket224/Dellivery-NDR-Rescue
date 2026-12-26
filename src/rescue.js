@@ -1,4 +1,5 @@
 import { HOUR } from './models.js';
+import { available } from './schedule.js';
 import { decide, isStop } from './rules.js';
 import { confirmation, opening, say } from './templates.js';
 import { createTmsClient, outcomeKey, TmsError } from './tms/client.js';
@@ -136,13 +137,24 @@ export function rescue(store, { client = key => createTmsClient({key}), now = Da
           c.state='handoff';
           return store.save(c,at,{type:'brand_handoff',text:say(c,'handoff')});
         }
-        if (c.reminded) {
+        if (c.reminded || c.repeats>=2) {
           c.state = 'handoff';
           return store.save(c,at,{type:'no_reply_handoff'});
         }
         c.reminded = true;
         c.due = new Date(+at + HOUR);
-        const prompt = c.state === 'confirming' ? confirmation(c,c.draft) : opening(c);
+        const plan=c.draft?.action==='reattempt'?c.draft.payload:null;
+        const slots=plan?.date?available(plan.date,+at):[];
+        if (plan?.date && (!slots.length || (plan.slot && !slots.includes(plan.slot)))) {
+          c.state='collecting';
+          delete c.draft;
+          c.question='whichDay';
+          c.choosingDay=true;
+        }
+        const prompt = c.state==='confirming' ? confirmation(c,c.draft) :
+          c.question==='whichSlot' && slots.length ? say(c,'remaining')+' '+slots.map(s=>say(c,s)).join(' / ') :
+          c.question && c.question!=='opening' ? say(c,c.question) : opening(c);
+        c.repeats=(c.repeats||1)+1;
         await store.save(c,at,{type:'reminder',text:say(c,'reminder')+' '+prompt});
       }));
     }
@@ -188,6 +200,8 @@ export function rescue(store, { client = key => createTmsClient({key}), now = Da
         c.state='collecting';
       } else if (action==='release' && c.takenOver) {
         c.takenOver=false;
+        delete c.question;
+        c.unclear=c.repeats=0;
         c.due=new Date(+at+HOUR);
       } else if (action==='reply' && c.takenOver) {
         const text=typeof template==='object' ? template?.text :

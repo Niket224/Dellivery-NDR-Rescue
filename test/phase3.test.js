@@ -3,6 +3,35 @@ import assert from 'node:assert/strict';
 import { decide } from '../src/rules.js';
 import { mask,createInterpreter } from '../src/llm/groq.js';
 import { challenges } from '../scripts/challenges.js';
+import {say} from '../src/templates.js';
+import {schedule} from '../src/schedule.js';
+
+test('support requests in all four languages bypass Groq, including short menu answers',async()=>{
+  for (const [language,inputs] of Object.entries({
+    en:['talk','agent','speak to a human','call me'],
+    hinglish:['baat','agent','agent se baat karni hai','call karo'],
+    hi:['बात','एजेंट से बात करनी है','कॉल करो'],
+    ta:['பேச','முகவரிடம் பேச வேண்டும்','அழைக்கவும்'],
+  })) for(const text of inputs) {
+    const c={...fresh(),language,reason:'ADDRESS_ISSUE'};
+    await decide(c,'???',now,{});
+    const reply=await decide(c,text,now,{}, {interpret:()=>assert.fail('expected local handoff')});
+    assert.equal(c.state,'handoff',text);
+    assert.equal(reply.text,say({language},'handoff'));
+    assert.equal(reply.write,undefined);
+  }
+});
+
+test('IST slots expire at noon, 16:00 and 20:00; Sundays never open',()=>{
+  const midnight=Date.parse('2026-12-24T00:00:00+05:30');
+  const today=ms=>schedule(ms).find(d=>d.offset===0)?.slots??[];
+  for(const [hour,slot] of [[12,'morning'],[16,'afternoon'],[20,'evening']]){
+    const at=midnight+hour*3600000;
+    assert.ok(today(at-1).includes(slot));
+    assert.ok(!today(at).includes(slot));
+  }
+  assert.deepEqual(schedule(midnight+20*3600000).map(d=>d.offset),[1,2]);
+});
 
 const now = Date.parse('2026-12-24T06:30:00Z');
 const fresh = () => ({reason:'CUSTOMER_NOT_REACHABLE',state:'collecting',language:'en'});
@@ -22,8 +51,30 @@ test('clear schedules, commands, STOP and structured addresses stay local',async
   assert.equal(calls,0);
 });
 
-test('an isolated keyword cannot create a draft, close the chat or opt out',async()=>{
-  for (const [text,intent] of [['idiot','abuse'],['online','prepaid'],['cancel','refusal'],['return','refusal'],['calling','stop']]) {
+test('whole return commands bypass Groq across all reasons and interrupt active drafts',async()=>{
+  const interpreter={interpret:()=>assert.fail('clear return reached model')};
+  assert.equal(mask('wapis kardo'),'wapis kardo');
+  for(const reason of ['COD_NOT_READY','ADDRESS_ISSUE','CUSTOMER_NOT_REACHABLE','CUSTOMER_REFUSED','FUTURE_DELIVERY_REQUESTED']){
+    for(const [language,commands] of Object.entries({
+      en:['cancel','cancel my order','Return parcel'],hinglish:['wapas','wapis kardo','return kar do','nahi chahiye','Parcel wapas'],
+      hi:['वापस कर दो','वापस भेजें'],ta:['திருப்பி அனுப்புங்கள்','திருப்பி அனுப்பவும்']
+    })) for(const command of commands){
+      for(const action of [null,'address','payment-mode','reattempt']){
+        const c={...fresh(),reason};
+        if(action)c.draft={action,payload:{}};
+        const result=await decide(c,command,now,{},interpreter);
+        assert.equal(result.write,undefined);
+        assert.equal(c.language,language,command);
+        assert.equal(c.state,'confirming',command);
+        assert.ok(result.text.includes(say(c,'rto')));
+        assert.equal((await decide(c,'yes',now,{},interpreter)).write.action,'rto');
+      }
+    }
+  }
+});
+
+test('an isolated ambiguous keyword cannot create a draft, close the chat or opt out',async()=>{
+  for (const [text,intent] of [['idiot','abuse'],['online','prepaid'],['calling','stop']]) {
     const c=fresh();
     const result=await decide(c,text,now,{}, {interpret:async()=>({intent})});
     assert.equal(result.write,undefined);
@@ -148,13 +199,15 @@ test('only masked input reaches interpreter; model cannot authorize a write',asy
   assert.equal((await decide(c,'yes',now,{},interpreter)).write,undefined);
 });
 
-test('mask retains decision words in four languages; digits and private terms are removed',()=>{
+test('mask retains decision words and short time values but removes known private terms',()=>{
   for (const text of ['not tomorrow evening','parso mat bhejna','परसों सुबह नहीं','நாளை மறுநாள் மாலை','tmrw mrng','upi link','ऑनलाइन भुगतान','திருப்பி அனுப்பவும்']) {
     assert.equal(mask(text),text.normalize('NFC'));
   }
-  for (const token of ['NamedFixture','१२३४५६','௧௨௩','७८','தனிப்பெயர்','निजीनाम','FixtureStreet']) {
-    assert.equal(mask(token),'[MASK]');
+  for (const token of ['NamedFixture','தனிப்பெயர்','निजीनाम','FixtureStreet']) {
+    assert.equal(mask(token,{customerName:token}),'[MASK]');
   }
+  assert.equal(mask('१२३४५६'),'[MASK]');
+  assert.equal(mask('after 6 pm'),'after 6 pm');
 });
 
 test('fallback suggests a draft only; rules validate Sunday and require new confirmation',async()=>{
