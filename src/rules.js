@@ -86,7 +86,8 @@ function language(c,t) {
 
 export async function decide(c,raw,now,tms,interpreter) {
   const t = normalize(raw);
-  c.language = language(c,t);
+  const detected=language(c,t);
+  if (!c.languages || c.languages.includes(detected)) c.language=detected;
   const reply = key => ({text:say(c,key)});
   const old = c.draft;
   delete c.choosingDay;

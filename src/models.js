@@ -45,6 +45,23 @@ export async function models(db, secret) {
     timeline.createIndex({tenant:1,awb:1,at:1}),
     optOuts.createIndex({tenant:1,phoneHash:1},{unique:true}),
   ]);
+  const policies=db.collection('brandPolicies');
+  await policies.createIndex({tenant:1,brand:1},{unique:true});
+  function applyPolicy(c,policy) {
+    c.tone=policy?.tone ?? 'standard';
+    c.actions=policy?.actions;
+    c.languages=policy?.languages;
+    if (c.languages && !c.languages.includes(c.language)) c.language=c.languages[0];
+    return c;
+  }
+  // Bring successful pre-console writes into the same reporting cohort.
+  const legacy=await conversations.find({state:'resolved',resolvedAt:{$exists:false}},{projection:{_id:1}}).toArray();
+  if (legacy.length) {
+    const done=await outcomes.find({conversation:{$in:legacy.map(c=>c._id)},status:'done',action:{$ne:'opt-out'}}).toArray();
+    if (done.length) await conversations.bulkWrite(done.map(o=>({updateOne:{
+      filter:{_id:o.conversation,resolvedAt:{$exists:false}},update:{$set:{resolvedAt:o.updatedAt,resolution:o.action}}
+    }})));
+  }
   const transaction = fn => db.client.withSession(session =>
     session.withTransaction(() => fn({session}), {writeConcern:{w:'majority'}}));
   const event = (c,type,at) => ({conversation:c._id, tenant:c.tenant, awb:c.awb, type, at});
@@ -89,8 +106,10 @@ export async function models(db, secret) {
       if (!fresh.length) return source === 'inbox' ? [] : known.map(decode);
       const blocked = new Set(await optOuts.distinct('phoneHash',
         {tenant,phoneHash:{$in:fresh.map(c=>c.phoneHash)}},opts));
+      const configs=await policies.find({tenant,brand:{$in:fresh.map(c=>c.brand)}},opts).toArray();
       const history = [], inbox = [];
       for (const c of fresh) {
+        applyPolicy(c,configs.find(p=>p.brand===c.brand));
         history.push(event(c,'ndr_received',at));
         if (blocked.has(c.phoneHash)) {
           c.state = 'optedOut';
@@ -115,8 +134,14 @@ export async function models(db, secret) {
 
   // Compare-and-swap the conversation and append messages, timeline and the
   // immutable write intent together. No network side effects inside a transaction.
-  async function save(c,at,{input,text,type,write,completion} = {}) {
+  async function save(c,at,{input,text,type,write,completion,human} = {}) {
     return transaction(async opts => {
+      c.updatedAt=at;
+      if (human) {
+        if (await optOuts.findOne(identity(c),opts)) throw Error('Suppressed');
+        c.humanReplies=(c.humanReplies||0)+1;
+      }
+      if (completion?.status==='done' && c.state==='resolved') c.resolvedAt=at;
       const changed = await conversations.replaceOne({_id:c._id,version:c.version},
         encoded({...c,version:c.version+1}),opts);
       if (!changed.matchedCount) throw new Error('Stale conversation');
@@ -144,8 +169,8 @@ export async function models(db, secret) {
       }
       history.push(event(c,type ?? c.state,at));
       if (text) {
-        await messages.insertOne(message(c,'agent',text,at),opts);
-        history.push(event(c,'agent_message',at));
+        await messages.insertOne(message(c,human?'human':'agent',text,at),opts);
+        history.push(event(c,human?'human_message':'agent_message',at));
       }
       await timeline.insertMany(history,opts);
       await shipments.updateOne({tenant:c.tenant,awb:c.awb,ndr_id:c.ndr_id},{$set:{status:c.state}},opts);
@@ -158,7 +183,7 @@ export async function models(db, secret) {
       outcomes.findOne({conversation:id,status:'done'},{sort:{confirmedAt:-1}}),
       suppressed(c),
     ]);
-    const state=blocked?'optedOut':c.state;
+    const state=blocked?'optedOut':c.takenOver?'human':c.state;
     const transcript=history.map(m=>{
       const text=box.open(m.body,m._id);
       let display=text;
@@ -172,10 +197,25 @@ export async function models(db, secret) {
       const {date,slot}=box.open(done.payload,done._id);
       Object.assign(result,{date,slot});
     }
-    return {state,language:c.language,messages:transcript,result,choosingDay:c.choosingDay,
+    return {state,language:c.language,messages:transcript,result,choosingDay:c.choosingDay,actions:c.actions,
       day:c.draft?.action==='reattempt'?c.draft.payload.date:undefined};
   }
   return { startPage,load,save,suppressed,demoView,
+    refreshPolicy:async c=>applyPolicy(c,await policies.findOne({tenant:c.tenant,brand:c.brand})),
+    tenant:key=>box.hash(key),
+    async nextCheck(key,at) {
+      return conversations.findOneAndUpdate({tenant:box.hash(key),state:'resolved',deliveredAt:{$exists:false},
+        resolution:{$in:['reattempt','address','payment-mode']},$or:[{checkAt:{$exists:false}},{checkAt:{$lte:at}}]},
+        {$set:{checkAt:new Date(+at+HOUR)}},{sort:{checkAt:1},returnDocument:'after'});
+    },
+    async delivered(c,at) {
+      await transaction(async opts=>{
+        const update=await conversations.updateOne({_id:c._id,state:'resolved',deliveredAt:{$exists:false}},
+          {$set:{deliveredAt:at,updatedAt:at},$inc:{version:1}},opts);
+        if (update.modifiedCount) await timeline.insertOne(event(c,'delivery_verified',at),opts);
+      });
+    },
+    messageText:m=>box.open(m.body,m._id),
     token:c => box.open(c.token,'token:'+c._id),
     payload:o => box.open(o.payload,o._id),
     pending:id => outcomes.findOne({conversation:id,status:'pending'}),

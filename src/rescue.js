@@ -2,9 +2,11 @@ import { HOUR } from './models.js';
 import { decide, isStop } from './rules.js';
 import { confirmation, opening, say } from './templates.js';
 import { createTmsClient, outcomeKey, TmsError } from './tms/client.js';
+import { mask } from './llm/groq.js';
 
 const terminal = new Set(['resolved','optedOut','closed','handoff']);
 const replies = text => text ? [{text}] : [];
+const prohibitedHumanReply = text => /\b(?:refund|discount|free delivery|free shipping|cashback|10% off|money back)\b|छूट|रिफंड|मुफ़्त डिलीवरी|தள்ளுபடி|இலவச விநியோகம்/i.test(text);
 
 // Each HTTP request waits for earlier turns, including their write-backs.
 // Mongo version checks also reject stale commits from overlapping processes.
@@ -23,7 +25,7 @@ export function rescue(store, { client = key => createTmsClient({key}), now = Da
       if (!row) continue;
       const [c] = await store.startPage([row],key,new Date(now()),source);
       if (!c) return null;
-      const silent = terminal.has(c.state) || await store.suppressed(c);
+      const silent = c.takenOver || terminal.has(c.state) || await store.suppressed(c);
       return {conversation_id:c._id,messages:replies(silent ? null : opening(c))};
     }
     return null;
@@ -55,10 +57,11 @@ export function rescue(store, { client = key => createTmsClient({key}), now = Da
     const at = new Date(now());
     const silent = opt || suppressed || await store.suppressed(c);
     c.state = silent ? 'optedOut' : status === 'done' ? 'resolved' : status === 'pending' ? 'writing' : 'handoff';
+    if (c.state==='resolved') c.resolution=o.action;
     c.needsOps = status === 'failed';
-    const text = opt && !c.stopAcknowledged ? say(c,'stopped') :
+    const text = opt && !c.stopAcknowledged && !c.takenOver ? say(c,'stopped') :
       silent || status === 'pending' ? null : say(c,c.state);
-    if (opt) c.stopAcknowledged = true;
+    if (opt) { c.stopAcknowledged=true; c.takenOver=false; }
     await store.save(c,at,{text,type:'write_'+status,completion:{
       id:o._id,status,retryAt:new Date(+at + 60000 * (o.attempts+1)),
     }});
@@ -72,7 +75,11 @@ export function rescue(store, { client = key => createTmsClient({key}), now = Da
       if (!c) return null;
       if (c.state === 'optedOut' || await store.suppressed(c)) return [];
       const stop = isStop(input);
-      if (!stop && (terminal.has(c.state) || c.takenOver)) return [];
+      if (!stop && c.takenOver) {
+        await store.save(c,new Date(now()),{input,type:'during_takeover'});
+        return [];
+      }
+      if (!stop && terminal.has(c.state)) return [];
       if (c.state === 'writing' && !stop) return dispatch(c);
       const at = new Date(now());
       const api=client(store.token(c));
@@ -90,7 +97,14 @@ export function rescue(store, { client = key => createTmsClient({key}), now = Da
           }
         } catch { /* No unprotected fallback. */ }
       }
-      const result = await decide(c,input,+at,api,c.address ? interpreter : undefined);
+      if (!stop) await store.refreshPolicy(c);
+      let result = await decide(c,input,+at,api,c.address ? interpreter : undefined);
+      const action=result.write?.action ?? c.draft?.action ?? (c.choosingDay?'reattempt':null);
+      if (!stop && action && c.actions && !c.actions.includes(action)) {
+        delete c.draft;
+        c.state='handoff';
+        result={text:say(c,'handoff')};
+      }
       c.due = new Date(+at + HOUR);
       if (result.write) {
         c.state = stop ? 'optedOut' : 'writing';
@@ -115,6 +129,12 @@ export function rescue(store, { client = key => createTmsClient({key}), now = Da
         if (await store.suppressed(c)) {
           c.state = 'optedOut';
           return store.save(c,at,{type:'suppressed'});
+        }
+        await store.refreshPolicy(c);
+        if (c.draft && c.actions && !c.actions.includes(c.draft.action)) {
+          delete c.draft;
+          c.state='handoff';
+          return store.save(c,at,{type:'brand_handoff',text:say(c,'handoff')});
         }
         if (c.reminded) {
           c.state = 'handoff';
@@ -145,5 +165,48 @@ export function rescue(store, { client = key => createTmsClient({key}), now = Da
     })().finally(() => { scan = null; });
     return scan;
   }
-  return {start,turn,tick,poll};
+  async function verifyDelivery(key) {
+    const c=await store.nextCheck(key,new Date(now()));
+    if (!c) return;
+    const shipment=await client(key).getShipment(c.awb);
+    if (shipment.awb===c.awb && shipment.status?.toLowerCase()==='delivered') {
+      await store.delivered(c,new Date(now()));
+    }
+  }
+
+  function operate(id,tenant,action,template) {
+    return serial(id,async()=>{
+      const c=await store.load(id);
+      if (!c || c.tenant!==tenant || !['collecting','confirming','handoff'].includes(c.state) ||
+          await store.suppressed(c)) return false;
+      const at=new Date(now());
+      await store.refreshPolicy(c);
+      if (action==='take' && !c.takenOver) {
+        c.takenOver=true;
+        delete c.draft;
+        delete c.choosingDay;
+        c.state='collecting';
+      } else if (action==='release' && c.takenOver) {
+        c.takenOver=false;
+        c.due=new Date(+at+HOUR);
+      } else if (action==='reply' && c.takenOver) {
+        const text=typeof template==='object' ? template?.text :
+          humanOptions(c).find(o=>o.key===template)?.text;
+        if (typeof text!=='string' || !text.trim() || text.length>1000 || prohibitedHumanReply(text)) return false;
+        await store.save(c,at,{human:true,text:text.trim(),type:'operator_reply'});
+        return true;
+      } else return false;
+      await store.save(c,at,{type:action==='take'?'operator_joined':'operator_released'});
+      return true;
+    });
+  }
+  return {start,turn,tick,poll,operate,verifyDelivery};
+
+}
+
+export function humanOptions(c) {
+  const keys=['humanHelp','humanCheck','humanThanks'];
+  if (!c.actions || c.actions.includes('reattempt')) keys.push('whichDay','whichSlot');
+  if (!c.actions || c.actions.includes('address')) keys.push('address');
+  return keys.map(key=>({key,text:say(c,key)}));
 }

@@ -1,10 +1,12 @@
 import express from 'express';
 import { TmsError } from './tms/client.js';
 
-export function createApp(service, enabled = process.env.EVAL_ENABLED === 'true', demo) {
+export function createApp(service, enabled = process.env.EVAL_ENABLED === 'true', demo, ops) {
   const app = express();
   app.disable('x-powered-by');
   app.get('/health', (_req,res) => res.json({ok:true}));
+  if (ops) app.use('/api/ops',ops);
+  app.get('/ops',(_req,res)=>res.sendFile('web/dist/index.html',{root:process.cwd()}));
   if (demo) app.use('/api/demo',demo);
   if (enabled) {
     const router = express.Router();

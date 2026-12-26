@@ -1,3 +1,4 @@
+import {opsRouter} from './ops.js';
 import { MongoClient } from 'mongodb';
 import { createApp } from './app.js';
 import { models } from './models.js';
@@ -45,10 +46,12 @@ async function main() {
   const store = await models(database,process.env.DATA_KEY);
   const service = rescue(store,{ interpreter:createInterpreter() });
   const demo = await demoRouter(database,store,service);
+  const ops=opsRouter(database,store,service);
+  schedule(()=>service.verifyDelivery(process.env.TMS_API_KEY),30000);
   schedule(service.tick,30000);
   if (!localDemo && process.env.POLL_ENABLED !== 'false') schedule(() => service.poll(process.env.TMS_API_KEY),300000);
   const port=Number(process.env.PORT || 3000);
-  createApp(service,localDemo?false:undefined,demo).listen(port,localDemo?'127.0.0.1':'0.0.0.0',()=>{
+  createApp(service,localDemo?false:undefined,demo,ops).listen(port,localDemo?'127.0.0.1':'0.0.0.0',()=>{
     if (localDemo) console.log('Demo ready at http://127.0.0.1:'+port);
   });
 }

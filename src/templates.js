@@ -1,5 +1,10 @@
 const languages = ['en', 'hinglish', 'hi', 'ta'];
 const lines = {
+  greeting:['Hello!', 'Namaste!', 'नमस्ते!', 'வணக்கம்!'],
+  humanCheck:['I’m checking the shipment now.', 'Main shipment check kar raha hoon.', 'मैं अभी शिपमेंट की जाँच कर रहा हूँ।', 'இப்போது பார்சலைச் சரிபார்க்கிறேன்.'],
+  humanHelp:['How can I help with your parcel?', 'Parcel ke liye kaise madad karun?', 'पार्सल के लिए क्या मदद चाहिए?', 'பார்சல் தொடர்பாக என்ன உதவி வேண்டும்?'],
+  humanThanks:['Thanks for explaining. I’ve noted that.', 'Shukriya, maine note kar liya.', 'धन्यवाद, मैंने नोट कर लिया है।', 'நன்றி, குறித்துக் கொண்டேன்.'],
+
   calls: ['I can help here in chat. For call preferences, please contact the delivery desk. Choose a delivery date within three days, excluding Sunday, and a morning, afternoon or evening slot.','Chat mein madad kar sakte hain. Calls ke liye delivery team se baat karein. Sunday chhodkar 3 din ke andar date aur slot batayein.','कॉल के लिए डिलीवरी टीम से संपर्क करें। रविवार छोड़कर तीन दिन के अंदर तारीख और समय बताएं।','அழைப்புகளுக்கு டெலிவரி குழுவை அணுகவும். ஞாயிறு தவிர மூன்று நாட்களுக்குள் தேதி மற்றும் நேரத்தைத் தெரிவிக்கவும்.'],
   clock: ['I can’t guarantee an exact hour. Which date and slot (morning, afternoon or evening) work for you?','Exact time pakka nahi hai. Date aur subah, dopahar ya shaam batayein.','सटीक समय तय नहीं है। तारीख और सुबह, दोपहर या शाम बताएं।','சரியான மணிநேரத்தை உறுதி செய்ய இயலாது. தேதியும் காலை, மதியம் அல்லது மாலையும் கூறவும்.'],
   whichSlot: ['Which slot would you like: morning, afternoon or evening?', 'Kaunsa slot chahiye: subah, dopahar ya shaam?', 'कौन सा समय चाहिए: सुबह, दोपहर या शाम?', 'காலை, மதியம் அல்லது மாலை எது வசதியாக இருக்கும்?'],
@@ -32,7 +37,9 @@ export function say(c, key) {
 }
 
 export function opening(c) {
-  const intro = say(c, c.reason);
+  const intro = (c.tone==='warm'?say(c,'greeting')+' ':'') + say(c, c.reason);
+  const action={ADDRESS_ISSUE:'address',COD_NOT_READY:'payment-mode',CUSTOMER_REFUSED:'rto'}[c.reason]||'reattempt';
+  if (c.actions && (!c.actions.includes(action) || (!c.actions.includes('reattempt') && ['rto','payment-mode'].includes(action)))) return say(c,'humanHelp');
   if (c.reason === 'ADDRESS_ISSUE') return intro + ' ' + say(c, 'address');
   if (['CUSTOMER_NOT_REACHABLE','FUTURE_DELIVERY_REQUESTED'].includes(c.reason)) {
     return intro + ' ' + say(c, 'slot');

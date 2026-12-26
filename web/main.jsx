@@ -5,6 +5,7 @@ import {Package, PhoneMissed, MapPin, Wallet, CalendarClock, PackageX, ArrowLeft
   MessageCircle, Clock3, LoaderCircle, ArrowRight, Languages, Headphones} from 'lucide-react';
 import parcel from './parcel.svg';
 import './style.css';
+import Ops from './ops.jsx';
 
 const reasons={
   CUSTOMER_NOT_REACHABLE:['Customer unreachable',PhoneMissed,'peach'],
@@ -33,6 +34,15 @@ function Logo() {
   return <span className="logo"><Package size={24} strokeWidth={2.1}/></span>;
 }
 function choices(c) {
+  if (!c.actions) return allChoices(c);
+  const allowed=allChoices(c).filter(([,value])=>{
+    if (['yes','no','agent'].includes(value)) return true;
+    const action=value==='return it'?'rto':value==='pay online'?'payment-mode':'reattempt';
+    return c.actions.includes(action);
+  });
+  return allowed.length?allowed:[['Talk to support','agent']];
+}
+function allChoices(c) {
   if (c.state==='confirming') return [['Yes, confirm','yes'],['No, change it','no']];
   if (c.day) return ['Morning','Afternoon','Evening'].map(x=>[x,x.toLowerCase()]);
   if (!c.choosingDay && c.reason==='COD_NOT_READY') return [['Pay online','pay online'],['Try another day','I need another delivery date']];
@@ -76,6 +86,7 @@ function Thread({chat,busy,pending,send,error,retry,back,fresh}) {
   const end=useRef(null),input=useRef(null);
   const [draft,setDraft]=useState('');
   const last=chat.messages.at(-1);
+  const human=chat.state==='human';
   const done=states[chat.state];
   const result=chat.result;
   useEffect(()=>{end.current?.scrollIntoView({block:'nearest'});},[last?.at,busy,chat.id]);
@@ -88,7 +99,7 @@ function Thread({chat,busy,pending,send,error,retry,back,fresh}) {
     <div className="chathead">
       <button className="back" onClick={back} aria-label="Back to shipments"><ArrowLeft/></button>
       <div className="avatar"><Logo/><i/></div>
-      <div className="identity"><strong>Dellivery Assist</strong><small>{done||'Online'}</small></div>
+      <div className="identity"><strong>{human?'Delivery support':'Dellivery Assist'}</strong><small>{human?'Human agent connected':done||'Online'}</small></div>
       <button className="fresh" onClick={fresh} disabled={busy}><RotateCcw size={16}/>Start fresh</button>
     </div>
     <div className="thread" role="log" aria-live="polite">
@@ -98,10 +109,10 @@ function Thread({chat,busy,pending,send,error,retry,back,fresh}) {
         <div><small>DELIVERY UPDATE</small><h3>{chat.brand}</h3><span>{tracking(chat)}</span></div>
         <div className="issue"><Clock3 size={15}/>{reasons[chat.reason][0]}</div>
       </div>
-      {chat.messages.map((m,i)=><div key={i} className={'bubble '+m.sender}>{m.text}
+      {chat.messages.map((m,i)=><div key={i} className={'bubble '+m.sender}>{m.sender==='human'&&<b className="human-label">Support agent</b>}{m.text}
         <small>{time(m.at)}{m.sender==='customer'&&<CheckCheck size={16}/>}</small></div>)}
       {pending&&<div className="bubble customer pending">Sending…</div>}
-      {busy&&<div className="bubble typing" aria-label="Assistant is typing"><i/><i/><i/></div>}
+      {busy&&!human&&<div className="bubble typing" aria-label="Assistant is typing"><i/><i/><i/></div>}
       {done&&<div className="result">
         {chat.state==='handoff'?<Headphones/>:chat.state==='writing'?<LoaderCircle className="spin"/>:<CheckCircle2/>}
         <strong>{outcomes[result?.action]||done}</strong>
@@ -112,7 +123,7 @@ function Thread({chat,busy,pending,send,error,retry,back,fresh}) {
     </div>
     <div className="footer">
       {error&&<div className="error" role="alert">{error}<button onClick={retry}>Refresh</button></div>}
-      {!done?<><div className="quick">{choices(chat).map(([label,value])=>
+      {!done?<><div className="quick">{!human&&choices(chat).map(([label,value])=>
         <button key={value} disabled={busy} onClick={()=>submit(value)}>{label}</button>)}</div>
         <form onSubmit={e=>{e.preventDefault();submit(draft);}}>
           <input ref={input} aria-label="Message" maxLength={1000} autoComplete="off" value={draft}
@@ -147,7 +158,7 @@ function App() {
   });
   useEffect(()=>{load();},[]);
   useEffect(()=>{
-    if(!chat || (states[chat.state]&&chat.state!=='writing')) return;
+    if(!chat || ['closed','resolved','optedOut'].includes(chat.state)) return;
     const id=setInterval(async()=>{
       if(lock.current||document.hidden) return;
       const current=version.current;
@@ -155,12 +166,12 @@ function App() {
         const update=await api('/'+chat.id);
         if(version.current===current && (chat.messages.length!==update.messages.length || chat.state!==update.state)) display(update);
       }catch{ /* Preserve the visible conversation on a background network failure. */ }
-    },chat.state==='writing'?4000:20000);
+    },3500);
     return ()=>clearInterval(id);
   },[chat]);
   return <div className="page">
     <header><div className="nav"><Logo/><h1>Dellivery</h1><span className="divider"/><span className="subtitle">Delivery rescue</span>
-      <span className="sandbox"><i/>Sandbox</span><button className="help" onClick={()=>setMode('help')}><CircleHelp size={18}/><span>How it works</span></button></div></header>
+      <a href="/ops" className="ops-link">Ops</a><span className="sandbox"><i/>Sandbox</span><button className="help" onClick={()=>setMode('help')}><CircleHelp size={18}/><span>How it works</span></button></div></header>
     <main className={mobile?'showchat':''}>
       <aside>
         <div className="sidehead"><h2>Shipments</h2><span>{list.length||'–'}</span></div>
@@ -186,4 +197,4 @@ function App() {
     {mode&&<Info mode={mode} onClose={()=>setMode(null)} onFresh={()=>{setMode(null);run('fresh',async()=>display(await api('/'+chat.id+'/fresh',{}),chat.id));}}/>}
   </div>;
 }
-createRoot(document.getElementById('root')).render(<App/>);
+createRoot(document.getElementById('root')).render(location.pathname==='/ops'?<Ops reasons={reasons} languages={languages} Logo={Logo}/>:<App/>);

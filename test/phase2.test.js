@@ -1,3 +1,4 @@
+import {opsRouter} from '../src/ops.js';
 import { before, after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -252,7 +253,7 @@ test('IST Sunday, out-of-window and stale confirmations never write; partial slo
   assert.equal(f.writes[0].payload.slot,'evening');
 });
 
-test('poll 2,000 synthetic NDRs in 40 pages under shared quota, deduplicate scans, flag late events',async()=>{
+test('poll 2,000 synthetic NDRs in 40 pages under shared quota, deduplicate scans, flag late events and verify all 40 ops pages',async t=>{
   const f = await setup();
   let requests = 0;
   const queue = new RequestQueue(()=>f.time,async ms=>{f.time+=ms;});
@@ -271,4 +272,29 @@ test('poll 2,000 synthetic NDRs in 40 pages under shared quota, deduplicate scan
   assert.equal(await f.db.collection('messages').countDocuments(),2000);
   assert.equal(await f.db.collection('conversations').countDocuments({late:false}),1999);
   assert.equal(await f.db.collection('conversations').countDocuments({late:true}),1);
+  const router=opsRouter(f.db,f.store,service,{TMS_API_KEY:token,OPS_USERNAME:'desk',OPS_PASSWORD:'fixture'});
+  const server=createApp(service,false,null,router).listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>server.close());
+  const url='http://127.0.0.1:'+server.address().port+'/api/ops/';
+  const headers={'X-Ops':'1','Content-Type':'application/json'};
+  const login=await fetch(url+'login',{method:'POST',headers,signal:AbortSignal.timeout(5000),
+    body:JSON.stringify({username:'desk',password:'fixture'})});
+  assert.equal(login.status,204);
+  headers.Cookie=login.headers.get('set-cookie').split(';')[0];
+  const pending=new Set(await f.db.collection('conversations').distinct('_id',{source:'inbox'}));
+  assert.equal(pending.size,2000);
+  for(let page=1;page<=40;page++){
+    const result=await fetch(url+'queue?page='+page,{headers,signal:AbortSignal.timeout(5000)});
+    const data=await result.json();
+    assert.equal(data.page,page);
+    assert.equal(data.pages,40);
+    assert.equal(data.items.length,50);
+    assert.equal(data.metrics.contacted,2000);
+    for(const item of data.items) assert.ok(pending.delete(item.id),'unexpected or duplicate conversation');
+  }
+  assert.equal(pending.size,0);
+  const filtered=await (await fetch(url+'queue?brand=other',{headers,signal:AbortSignal.timeout(5000)})).json();
+  assert.equal(filtered.total,0);
+  assert.deepEqual(filtered.brands,['test']);
 });
