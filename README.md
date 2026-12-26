@@ -36,6 +36,8 @@ The current suite has 51 tests covering TMS limits/retries, pagination, poller d
 * **Required environment:** `MONGODB_URI`, `TMS_BASE_URL`, `TMS_API_KEY`, `DATA_KEY`, `LLM_PROVIDER=groq`, `GROQ_API_KEY`, `GROQ_MODEL`, `OPS_USERNAME`, `OPS_PASSWORD`, `EVAL_ENABLED`.
 * **Optional environment:** `PORT`, `POLL_ENABLED`, `COST_PER_CONTACT_INR`, `COST_PER_HUMAN_REPLY_INR`.
 
+`npm start` reads process environment variables directly; Render does not need a `.env` file. It binds to `0.0.0.0` and uses Render's `PORT`.
+
 Keep secrets only in Render environment variables. Do not commit `.env`, local MongoDB data, evaluation checkpoints or customer data.
 
 ## Known limits
