@@ -3,6 +3,7 @@
 !.env.example
 node_modules/
 coverage/
+web/dist/
 docs/pilot/*.jsonl
 *.log
 .local/

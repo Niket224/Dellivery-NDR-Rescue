@@ -34,10 +34,14 @@ test('an isolated keyword cannot create a draft, close the chat or opt out',asyn
 
 test('negation, scoped stop, corrections, conditional acceptance and clock time remain safe',async()=>{
   const saturday=Date.parse('2026-12-26T04:00:00Z');
+  const partial=fresh();
+  await decide(partial,'morning',saturday,{});
+  await decide(partial,'Monday',saturday,{});
+  assert.equal(partial.state,'confirming');
+  assert.equal(partial.draft.payload.slot,'morning');
   for (const [text,intent] of [
     ['stop calling, but deliver tomorrow','stop'],
     ['bhai parso mat aana, uske agle din shaam ko','reschedule'],
-    ['haan... nahi ruko, kal nahi, Monday','confirm'],
     ["I'm at office till 6, come after that day after",'reschedule'],
     ['discount doge to le lunga','prepaid'],
     ['no calls please, keep my parcel','refusal'],
@@ -53,6 +57,26 @@ test('negation, scoped stop, corrections, conditional acceptance and clock time 
     assert.equal(result.write,undefined);
     assert.equal(c.draft,undefined);
     assert.equal(c.state,'collecting');
+  }
+});
+
+test('a clear replacement day survives negation without a model or an old slot',async()=>{
+  const saturday=Date.parse('2026-12-26T04:00:00Z');
+  for (const input of ['kal nahi, Monday','haan... nahi ruko, kal nahi, Monday','not tomorrow, Monday','not today, day after tomorrow']) {
+    const c=fresh();
+    await decide(c,'today evening',saturday,{});
+    const answer=await decide(c,input,saturday,{}, {interpret:()=>assert.fail('clear correction')});
+    assert.equal(c.draft.payload.date,'2026-12-28');
+    assert.ok(!c.draft.payload.slot);
+    assert.match(answer.text,/slot/i);
+    await decide(c,'morning',saturday,{});
+    assert.equal(c.draft.payload.date,'2026-12-28');
+    assert.equal(c.draft.payload.slot,'morning');
+  }
+  for (const input of ['not today, Sunday','not Monday, Friday']) {
+    const c=fresh();
+    await decide(c,input,saturday,{});
+    assert.equal(c.draft,undefined);
   }
 });
 

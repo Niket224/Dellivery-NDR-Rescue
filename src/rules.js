@@ -1,8 +1,18 @@
-﻿import { validateSlot } from './tms/client.js';
+import { validateSlot } from './tms/client.js';
 import { confirmation, opening, say } from './templates.js';
-import { mask } from './llm/groq.js';
+import { mask, localAddress } from './llm/groq.js';
 
 const weekdays = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
+// Weekday names are calendar data, independent of the provider's translation.
+const weekdayForms=new Map();
+for (const locale of ['hi','ta']) {
+  const format=new Intl.DateTimeFormat(locale,{weekday:'long',timeZone:'UTC'});
+  weekdays.forEach((day,i)=>{
+    const name=format.format(Date.UTC(2023,0,1+i)).normalize('NFC');
+    weekdayForms.set(name,day);
+    if (locale==='ta') weekdayForms.set(name.replace(/க்கிழமை$|கிழமை$/u,''),day);
+  });
+}
 const slots = {
   morning: /\bmorning\b|\bsubah\b|सुबह|காலை/,
   afternoon: /\bafternoon\b|\bdopahar\b|दोपहर|மதியம்/,
@@ -59,7 +69,8 @@ function collectAddress(raw, prior, city) {
 function simpleSchedule(t, now) {
   const value = t.replace(/^(?:please |actually )/,'').replace(/ please$/,'');
   const slot = Object.keys(slots).find(k => slots[k].test(value));
-  const day = (slot ? value.replace(slots[slot],'') : value).trim();
+  const rawDay = (slot ? value.replace(slots[slot],'') : value).trim();
+  const day = weekdayForms.get(rawDay) ?? rawDay;
   if (!day) return slot ? {slot} : null;
   if (!weekdays.includes(day) && !/^(?:\d{4}-\d{2}-\d{2}|today|tomorrow|day after tomorrow|in (?:3|three) days|kal|aaj|parson?|आज|कल|परसों|இன்று|நாளை|நாளை மறுநாள்)$/.test(day)) return null;
   return {date:dateOf(day,now),slot};
@@ -78,6 +89,7 @@ export async function decide(c,raw,now,tms,interpreter) {
   c.language = language(c,t);
   const reply = key => ({text:say(c,key)});
   const old = c.draft;
+  delete c.choosingDay;
   const confirming = c.state==='confirming';
   delete c.draft;
   c.state='collecting';
@@ -91,11 +103,12 @@ export async function decide(c,raw,now,tms,interpreter) {
     const payload={date:date??prior.date,slot:slot??prior.slot,note:''};
     if (payload.date) {
       try { validateSlot(payload.date,payload.slot||'morning',now); }
-      catch { return reply('slot'); }
+      catch { c.choosingDay=true; return reply('whichDay'); }
     }
     if (!payload.date || !payload.slot) {
       c.draft={action:'reattempt',payload};
-      return reply(payload.date?'whichSlot':payload.slot?'whichDay':'slot');
+      c.choosingDay=!payload.date;
+      return reply(payload.date?'whichSlot':'whichDay');
     }
     return propose('reattempt',payload);
   }
@@ -115,7 +128,19 @@ export async function decide(c,raw,now,tms,interpreter) {
   if (yes || /^(no|nope|nahi|नहीं|இல்லை)$/.test(t)) return {text:opening(c)};
   if (/^(?:please )?(?:talk to |speak to |connect me to )?(?:an? )?(?:agent|human|supervisor|प्रतिनिधि)(?: please)?$/.test(t)) return finish('handoff');
   const simple=simpleSchedule(t,now);
-  if (simple) return askSchedule(simple,true);
+  // Complete a slot-first request, but never carry a slot from a replaced day.
+  if (simple) return askSchedule(simple,!simple.date || !old?.payload.date);
+  // A rejected date followed by a standalone replacement is a structured
+  // correction, not consent. Never carry over the old slot.
+  const clauses=t.split(/\s*(?:[,;।]+|\.{2,}|\binstead\b|\bbut\b)\s*/).filter(Boolean);
+  if (clauses.length>1) {
+    const replacement=simpleSchedule(clauses.at(-1),now);
+    const previous=clauses.at(-2);
+    const rejected=previous.replace(/^(?:not|no|nahi|nahin|नहीं|இல்லை) | (?:nahi|nahin|नहीं|இல்லை)$/u,'');
+    if (replacement?.date && previous!==rejected && simpleSchedule(rejected,now)?.date) {
+      return askSchedule(replacement);
+    }
+  }
 
   // Structured address collection stays local. A reason code alone is not
   // evidence that this particular message supplies an address.
@@ -140,10 +165,22 @@ export async function decide(c,raw,now,tms,interpreter) {
   // Explicit commands, not substring matches. Ambiguous messages below never
   // inherit consent or a previous time slot.
   if (/^(?:please )?(?:pay online|switch to prepaid|ஆன்லைனில் செலுத்தலாமா)$/.test(t)) return propose('payment-mode',{mode:'prepaid'});
-  if (/^(?:please )?(?:return|cancel) (?:it|my order|the parcel)$/.test(t)) {
+  if (/^(?:please )?(?:(?:return|cancel) (?:it|my order|the parcel)|i (?:don't|do not|no longer) (?:want|need) (?:it|this|the parcel|my order|this order)(?: anymore)?)$/.test(t)) {
     return propose('rto',{reason:'Customer confirmed refusal'});
   }
-  const masked=mask(raw);
+  if (/^(?:please )?(?:(?:send|deliver|bring) (?:it|my order|the parcel) again|try again|(?:i want to |please )?reschedule|i need another delivery date)$/.test(t)) {
+    c.choosingDay=true;
+    return reply('whichDay');
+  }
+  // Never pass a pasted address or address-collection continuation to a model.
+  if (localAddress(raw,c) || old?.action==='address') {
+    c.draft={action:'address',payload:{city:c.city}};
+    return reply('address');
+  }
+  if (/^(?:why|how come|what happened|what was the reason)\b.*\b(?:deliver(?:y|ed)?|attempt|refus(?:al|ed)|declined|parcel|order)\b/.test(t)) {
+    return {text:opening(c)};
+  }
+  const masked=mask(raw,c);
   if (!interpreter || !masked.replaceAll('[MASK]','').trim()) return reply('redirect');
   const hint=await interpreter.interpret(masked);
   if (hint.intent==='handoff') return finish('handoff');
@@ -181,11 +218,15 @@ export async function decide(c,raw,now,tms,interpreter) {
     return propose('rto',{reason:'Customer confirmed refusal'});
   }
   if (hint.intent!=='reschedule') return reply('redirect');
-  const date=hint.day ? dateOf(hint.day.replaceAll('_',' '),now) : undefined;
-  if (date && /\b(?:not|mat|nahi|nahin)\b|नहीं|இல்லை/.test(t)) {
-    // Never offer a day explicitly excluded by the customer.
-    const alternatives=t.match(/day after tomorrow|parson?|\bkal\b|tomorrow|today|aaj|monday|tuesday|wednesday|thursday|friday|saturday|sunday/g)??[];
-    if (alternatives.some(d=>dateOf(d,now)===date && new RegExp('(?:not|mat|nahi|nahin) '+d+'|'+d+' (?:mat|nahi|nahin)').test(t))) return reply('slot');
+  // The model interprets intent, not calendar arithmetic. Parse longest
+  // expressions first so "day after tomorrow" cannot become "tomorrow".
+  const days=t.match(/\b(?:day after tomorrow|in (?:three|3) days|parson?|kal|tomorrow|today|aaj|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{4}-\d\d-\d\d)\b|तीन दिन बाद|परसों|आज|कल|நாளை மறுநாள்|மூன்று நாட்களில்|நாளை|இன்று/gu)??[];
+  const explicitSlots=Object.keys(slots).filter(k=>slots[k].test(t));
+  if (days.length>1 || explicitSlots.length>1 ||
+      /(?:\b(?:not|mat|nahi|nahin|no)\b|नहीं|இல்லை|வேண்டாம்)\s*(?:on )?(?:today|tomorrow|day after tomorrow|kal|aaj|parson?|monday|tuesday|wednesday|thursday|friday|saturday|sunday|आज|कल|परसों|நாளை|இன்று)|(?:parson?|kal|aaj|tomorrow|today|आज|कल|परसों|நாளை|இன்று)\s+(?:mat|nahi|nahin|नहीं|இல்லை|வேண்டாம்)/u.test(t)) {
+    return reply('slot');
   }
+  const date=days.length ? dateOf(days[0],now) : hint.day ? dateOf(hint.day.replaceAll('_',' '),now) : undefined;
+  if (explicitSlots.length && hint.slot && explicitSlots[0]!==hint.slot) return askSchedule({date});
   return askSchedule({date,slot:hint.slot});
 }

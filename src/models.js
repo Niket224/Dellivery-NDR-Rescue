@@ -50,12 +50,14 @@ export async function models(db, secret) {
   const event = (c,type,at) => ({conversation:c._id, tenant:c.tenant, awb:c.awb, type, at});
   function message(c,sender,text,at) {
     const id = randomUUID();
-    return { _id:id, conversation:c._id, sender, at, maskedText:mask(text), body:box.seal(text,id) };
+    const sensitive = sender==='agent' && c.draft?.action==='address' && c.state==='confirming';
+    return { _id:id, conversation:c._id, sender, at, maskedText:sensitive?'[MASK]':mask(text,c), sensitive,
+      turn:c.version, body:box.seal(text,id) };
   }
   const identity = c => ({tenant:c.tenant,phoneHash:c.phoneHash});
   const encoded = c => {
-    const { draft, city, ...safe } = c;
-    return {...safe, private:box.seal({draft,city},c._id)};
+    const { draft, city, customerName, address, ...safe } = c;
+    return {...safe, private:box.seal({draft,city,customerName,address},c._id)};
   };
   const decode = c => c && Object.assign(c,box.open(c.private,c._id));
   const load = async id => decode(await conversations.findOne({_id:id}));
@@ -80,7 +82,7 @@ export async function models(db, secret) {
         fresh.push({ _id:id, tenant, awb:row.awb, ndr_id:row.ndr_id, source, version:0,
           phoneHash:box.hash(phone), token:box.seal(key,'token:'+id),
           language:row.customer.preferred_language || 'en', reason:row.reason_code,
-          city:row.address?.city, brand:row.brand, state:'collecting', createdAt:at,
+          customerName:row.customer?.name,address:row.address,city:row.address?.city, brand:row.brand, state:'collecting', createdAt:at,
           attemptedAt, deadline:new Date(+attemptedAt + HOUR/2), due:new Date(+at + HOUR),
           reminded:false, takenOver:false });
       }
@@ -149,7 +151,31 @@ export async function models(db, secret) {
       await shipments.updateOne({tenant:c.tenant,awb:c.awb,ndr_id:c.ndr_id},{$set:{status:c.state}},opts);
     });
   }
-  return { startPage,load,save,suppressed,
+  async function demoView(id) {
+    const c=await load(id);
+    const [history,done,blocked]=await Promise.all([
+      messages.find({conversation:id}).sort({at:1,turn:1,sender:-1}).toArray(),
+      outcomes.findOne({conversation:id,status:'done'},{sort:{confirmedAt:-1}}),
+      suppressed(c),
+    ]);
+    const state=blocked?'optedOut':c.state;
+    const transcript=history.map(m=>{
+      const text=box.open(m.body,m._id);
+      let display=text;
+      if (m.sensitive) {
+        display=text.split(':')[0]+': ••••••';
+      }
+      return {sender:m.sender,text:display||'•••',at:m.at};
+    });
+    const result=done?{action:done.action}:null;
+    if (done?.action==='reattempt') {
+      const {date,slot}=box.open(done.payload,done._id);
+      Object.assign(result,{date,slot});
+    }
+    return {state,language:c.language,messages:transcript,result,choosingDay:c.choosingDay,
+      day:c.draft?.action==='reattempt'?c.draft.payload.date:undefined};
+  }
+  return { startPage,load,save,suppressed,demoView,
     token:c => box.open(c.token,'token:'+c._id),
     payload:o => box.open(o.payload,o._id),
     pending:id => outcomes.findOne({conversation:id,status:'pending'}),

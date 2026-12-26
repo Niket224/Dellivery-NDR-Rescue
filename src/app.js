@@ -1,10 +1,11 @@
 import express from 'express';
 import { TmsError } from './tms/client.js';
 
-export function createApp(service, enabled = process.env.EVAL_ENABLED === 'true') {
+export function createApp(service, enabled = process.env.EVAL_ENABLED === 'true', demo) {
   const app = express();
   app.disable('x-powered-by');
   app.get('/health', (_req,res) => res.json({ok:true}));
+  if (demo) app.use('/api/demo',demo);
   if (enabled) {
     const router = express.Router();
     router.use(express.json({limit:'12kb'}));

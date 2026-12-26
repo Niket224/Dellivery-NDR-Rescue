@@ -17,11 +17,11 @@ export function rescue(store, { client = key => createTmsClient({key}), now = Da
     return task.finally(() => { if (turns.get(id) === task) turns.delete(id); });
   }
 
-  async function start(awb,key) {
+  async function start(awb,key,source='eval',ndrId) {
     for await (const page of client(key).ndrPages({awb})) {
-      const row = page.data.find(r => r.awb === awb);
+      const row = page.data.find(r => r.awb === awb && (!ndrId || r.ndr_id===ndrId));
       if (!row) continue;
-      const [c] = await store.startPage([row],key,new Date(now()),'eval');
+      const [c] = await store.startPage([row],key,new Date(now()),source);
       if (!c) return null;
       const silent = terminal.has(c.state) || await store.suppressed(c);
       return {conversation_id:c._id,messages:replies(silent ? null : opening(c))};
@@ -75,7 +75,22 @@ export function rescue(store, { client = key => createTmsClient({key}), now = Da
       if (!stop && (terminal.has(c.state) || c.takenOver)) return [];
       if (c.state === 'writing' && !stop) return dispatch(c);
       const at = new Date(now());
-      const result = await decide(c,input,+at,client(store.token(c)),interpreter);
+      const api=client(store.token(c));
+      // Chats opened before shipment-aware masking need their private context
+      // restored before using Groq. A failed lookup leaves local rules available.
+      if (!stop && !c.address && interpreter) {
+        try {
+          for await (const page of api.ndrPages({awb:c.awb})) {
+            const row=page.data.find(r=>r.ndr_id===c.ndr_id && r.awb===c.awb);
+            if (row) {
+              c.address=row.address;
+              c.customerName=row.customer?.name;
+              break;
+            }
+          }
+        } catch { /* No unprotected fallback. */ }
+      }
+      const result = await decide(c,input,+at,api,c.address ? interpreter : undefined);
       c.due = new Date(+at + HOUR);
       if (result.write) {
         c.state = stop ? 'optedOut' : 'writing';

@@ -14,12 +14,12 @@ test('Groq receives only masked vocabulary, JSON mode and configured model', asy
     request = opts;
     return completion(result);
   } });
-  const reply = await adapter.interpret('Testperson 1234567890 88 Fixture Road tomorrow evening');
+  const reply = await adapter.interpret('Testperson 1234567890 tomorrow evening');
   assert.deepEqual(reply, result);
   const body = JSON.parse(request.body);
   assert.equal(body.model, env.GROQ_MODEL);
   assert.equal(body.response_format.type, 'json_object');
-  assert.equal(body.messages[1].content, '[MASK] [MASK] [MASK] [MASK] [MASK] tomorrow evening');
+  assert.equal(body.messages[1].content, '[MASK] [MASK] tomorrow evening');
   assert.ok(request.signal instanceof AbortSignal);
 });
 

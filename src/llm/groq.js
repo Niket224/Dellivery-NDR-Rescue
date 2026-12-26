@@ -1,5 +1,5 @@
-﻿// Only fixed vocabulary can cross the provider boundary. Free text, including
-// address components and numeric dates, stays local for deterministic handling.
+import {readFileSync} from 'node:fs';
+// Delivery terms and chat spellings supplement the corpus vocabulary.
 const vocabulary = new Set(`
   yes no not never please confirm cancel stop refuse refused ordered order return
   reschedule deliver delivery again available unavailable today tomorrow day after
@@ -40,10 +40,47 @@ const vocabulary = new Set(`
   ஆம் இல்லை வேண்டாம் இன்று நாளை மறுநாள் காலை மதியம் மாலை முகவரி தவறு மாற்றவும் பணம் நிறுத்து
 `.trim().split(/\s+/u));
 
-export function mask(text) {
+for (const lang of ['en','hi','hinglish','ta']) {
+  const words=readFileSync(new URL('./words/'+lang+'.txt',import.meta.url),'utf8');
+  for (const word of words.trim().split(/\s+/)) vocabulary.add(word);
+}
+for (const word of "will won't should would may can must delivering delivered receiving redeliver redelivery courier driver reached absent refused attempt attempted attempts undelivered missed retry rescheduled rescheduling arriving order parcel collect collection aaya aya aayi mila mili ghar bhejenge aaoge kab kyun kyu dubara wapas lijiye bhejiye पहुंचा मिला मिली आएगा आएगी क्यों आएंगे आएँगे கிடைக்கவில்லை வந்தது வந்தீர்கள் அனுப்ப முடியவில்லை கொடுக்க couldn't isn't wasn't weren't hasn't haven't wouldn't i'm ठीक मिल सकता कृपया दोबारा भेजना करना फिर மீண்டும் வர முடியுமா ஏன் வரவில்லை வீட்டில் இல்லை".split(' ')) vocabulary.add(word);
+
+const tokens = text => text.normalize('NFC').replaceAll('’',"'").match(/[\p{L}\p{M}\p{N}']+/gu) ?? [];
+const street = /\b(?:flat|bungalow|cross|main road|complex|residency|heights|gardens|house|apartment|apt|floor|tower|block|building|villa|plot|road|rd|street|st|lane|avenue|colony|nagar|sector|gali|marg|society|landmark|near|opposite|behind|beside|pin\s*code|address|pata|ke paas|deliver (?:it )?to|send (?:it )?to|at my place|i live (?:at|in))\b|पता|गली|मकान|सड़क|रोड|नगर|के पास|पिनकोड|முகவரி|தெரு|சாலை|வீடு|அருகில்|நகர்/iu;
+export function localAddress(text,c={}) {
+  const value=text.normalize('NFC').toLowerCase();
+  // Treat an unlabelled unit number plus a location as sensitive too.
+  // Long phone numbers are masked tokens, not house numbers.
+  const withoutTimes=value.replace(/\b(?:after|before|till|until|in) \d{1,2}(?: ?[ap]m)?\b/g,'');
+  if (street.test(value) || /(?<!\p{N})\p{N}{6}(?!\p{N})/u.test(value) ||
+      /(?:^|\s)(?:\p{N}+[a-z]?|[a-z]-?\p{N}+)[/-]\p{N}+/u.test(value) ||
+      /(?:^|\s)\p{N}{1,5}[a-z]?\s+[\p{L}\p{M}]+(?:\s+[\p{L}\p{M}]+|[,，])/u.test(withoutTimes)) return true;
+  if (/\b(?:moved to|reside at|my location is|drop (?:it )?(?:at|off at)|deliver (?:it )?at)\b/iu.test(value)) return true;
+  const normalized=' '+tokens(value).join(' ')+' ';
+  return [c.address?.line1,c.address?.landmark].some(field=>{
+    const phrase=tokens(String(field??'').toLowerCase()).join(' ');
+    return phrase && normalized.includes(' '+phrase+' ');
+  });
+}
+
+export function mask(text,c={}) {
   if (typeof text !== 'string' || text.length > 2000) return '';
-  const tokens = text.normalize('NFC').toLowerCase().replaceAll('’',"'").match(/[\p{L}\p{M}\p{N}']+/gu) ?? [];
-  return tokens.map(t => vocabulary.has(t) ? t : '[MASK]').join(' ');
+  if (localAddress(text,c)) return '[MASK]';
+  const privateWords=new Set(tokens([c.customerName,c.city,...Object.values(c.address??{})].join(' ').toLowerCase()));
+  const clean=text.normalize('NFC')
+    .replace(/\b(?:zero|one|two|three|four|five|six|seven|eight|nine|oh)(?:[ -]+(?:zero|one|two|three|four|five|six|seven|eight|nine|oh)){2,}\b/giu,' [MASK] ')
+    .replace(/\S+@\S+|https?:\/\/\S+/giu,' [MASK] ')
+    .replace(/\b(?:my name is|i am called|mera naam|ask for|hand (?:it )?to|recipient is)\s+[^,;.!?\n]+|(?:मेरा नाम|नाम है|என் பெயர்|எனது பெயர்)\s+[^,;।.!?\n]+/giu,' [MASK] ')
+    .replace(/\b(?:call|contact|tell|ask|named|dear)\s+(?!me\b|us\b|the\b|again\b|tomorrow\b|today\b|later\b|please\b)[\p{L}\p{M}]+(?:\s+[\p{L}\p{M}]+)?/giu,' [MASK] ')
+    .replace(/^\p{Lu}[\p{Ll}\p{M}]+(?=\s+(?:will|can|is|has|should|would)\s+(?:receive|collect|accept|pay|be home|pick up)\b)/u,'[MASK]')
+    .replace(/\b(?:for|with|to|from|i am|i'm|this is)\s+(?:Mr\.? |Ms\.? |Mrs\.? )?\p{Lu}[\p{Ll}\p{M}]+(?:\s+\p{Lu}[\p{Ll}\p{M}]+)*/gu,' [MASK] ')
+    .replace(/(?:^|\s)(?:\p{Lu}[\p{Ll}\p{M}]+[ \t]+){1,3}\p{Lu}[\p{Ll}\p{M}]+(?=\s|$|[,.;!?])/gu,' [MASK] ');
+  return tokens(clean).map((original,i)=>{
+    const t=original.toLowerCase();
+    const possibleName=i>0 && /^\p{Lu}\p{Ll}/u.test(original) && !/^(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow|morning|afternoon|evening)$/.test(t);
+    return !possibleName && t!=='mask' && !privateWords.has(t) && vocabulary.has(t) ? t : '[MASK]';
+  }).join(' ');
 }
 
 const intents = ['reschedule', 'address', 'prepaid', 'refusal', 'confirm', 'deny',

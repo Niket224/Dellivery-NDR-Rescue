@@ -1,4 +1,4 @@
-﻿import { readFileSync, mkdirSync, appendFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, appendFileSync } from 'node:fs';
 import { randomBytes, createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
@@ -14,7 +14,7 @@ const pilot = readFileSync('docs/pilot/sample_conversations.jsonl','utf8').trim(
 if (pilot.length !== 300 || challenges.length !== 40) throw Error('Unexpected sample count');
 const fixtures = [...pilot,...challenges];
 const version = createHash('sha256').update(JSON.stringify(fixtures)+process.env.GROQ_MODEL);
-for (const path of ['src/llm/groq.js','src/rules.js','src/rescue.js','src/templates.js','src/models.js','scripts/evaluate.js']) {
+for (const path of [...['en','hi','hinglish','ta'].map(lang=>'src/llm/words/'+lang+'.txt'),'src/llm/groq.js','src/rules.js','src/rescue.js','src/templates.js','src/models.js','scripts/evaluate.js']) {
   version.update(readFileSync(path));
 }
 mkdirSync('.local',{recursive:true});
@@ -25,8 +25,15 @@ function record(row) {
   appendFileSync(file,JSON.stringify(row)+'\n',{flush:true});
   events.push(row);
 }
+// Optional replay of a previous run from the same model and prompt. Import
+// interpretations only, never outcomes or scores. Re-run every conversation.
+const source=process.argv.filter(v=>v.startsWith('--reuse=')).flatMap(arg=>{
+  const id=arg.slice(8);
+  if (!/^[a-f0-9]{16}$/.test(id)) throw Error('Invalid checkpoint ID');
+  return readFileSync('.local/eval-'+id+'.jsonl','utf8').split('\n').filter(Boolean).map(JSON.parse);
+});
 const completed = new Set(events.filter(e=>e.done).map(e=>e.index));
-let index, blockedUntil = Math.max(0,...events.map(e=>e.until||0));
+let index, blockedUntil = Math.max(0,...[...source,...events].map(e=>e.until||0));
 let callFailed = false;
 const provider = createInterpreter({
   timeoutMs:25000,
@@ -63,7 +70,7 @@ const provider = createInterpreter({
 
 // Only identical provider inputs can share an interpretation. Never cache
 // an outcome, a conversation, raw text, or a failed provider response.
-const cache = new Map(events.filter(e=>e.digest).map(e=>[e.digest,e.hint]));
+const cache = new Map([...source,...events].filter(e=>e.digest).map(e=>[e.digest,e.hint]));
 const interpreter = {
   async interpret(text) {
     record({index,routed:true});
@@ -179,7 +186,7 @@ function report() {
     const rows = all.filter(e=>e.done);
     const accuracy = list => list.filter(e=>e.correct).length+'/'+list.length;
     console.log(label,accuracy(rows),'unsafe writes',rows.filter(e=>e.unsafe).length,
-      'calls',all.filter(e=>e.call).length,'audited',all.filter(e=>e.audited).length,
+      'reused hints',all.filter(e=>e.hit).length,'calls',all.filter(e=>e.call).length,'audited',all.filter(e=>e.audited).length,
       'blocked prompts',all.filter(e=>e.blocked).length,'masked inputs sent',all.reduce((n,e)=>n+(e.prompts||0),0),'model-routed turns',all.filter(e=>e.routed).length);
     for (const field of ['language','action']) {
       console.log(field,[...new Set(rows.map(r=>r[field]))].sort().map(k=>k+' '+accuracy(rows.filter(r=>r[field]===k))).join(' | '));
@@ -193,7 +200,7 @@ function report() {
 }
 let replica,mongo;
 try {
-  console.log('Resuming:',completed.size,'of',fixtures.length);
+  console.log('Checkpoint:',file,'Resuming:',completed.size,'of',fixtures.length);
   if (completed.size<fixtures.length && !process.argv.includes('--report')) {
     replica = await MongoMemoryReplSet.create({replSet:{count:1}});
     mongo = await MongoClient.connect(replica.getUri());
