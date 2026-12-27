@@ -18,6 +18,13 @@ This is a shared sandbox account with write access. Use fictional details only. 
 3. In another tab, sign in to **/ops**. Match the brand and last four AWB characters. Inspect **Timeline** and the conversation. Use an unfinished chat for **Take over**. Type a free-text reply, send it, check the customer tab, then **Release**.
 4. **Start fresh** requests another shipment with the same reason. It does not clear the previous history or opt-outs.
 
+## Bonus features: how to try them live
+
+Open the [customer chat](https://dellivery-ndr-rescue-9wdw.onrender.com/) with the bot active. Stop before confirming to leave the shipment unchanged.
+
+1. **Pincode check:** Choose **Address issue** and send `42 Demo Road, near Test Gate, 110001`. The sandbox rejected this pincode in our test. When prompted, send `560034` alone. The bot should ask you to confirm the corrected address if the TMS reports it as serviceable.
+2. **Hindi and Tamil scripts:** Choose **Delivery postponed**. Send `कल शाम` and check for a Hindi reply in Devanagari. Then send `நாளை காலை` and check for a Tamil reply. If tomorrow is Sunday, the bot asks for another date in the same language.
+
 ## Run locally
 
 Use Node.js 22+ and npm. Copy [.env.example](.env.example) to `.env` (PowerShell: `Copy-Item .env.example .env`). Do not commit it.
@@ -89,6 +96,8 @@ A silent turn can return an empty messages array. A transient write failure can 
 | Real WhatsApp | Not done | The customer channel is a WhatsApp-style web chat |
 
 ## Results and limits
+
+During human takeover, private details typed by the customer are masked in /ops and are not written to the TMS. Planned fix: an audited 'reveal' action for authorised agents and an address-update form.
 
 - **Submission check:** 69 tests passed, 0 failed. React build passed. The 2,000-NDR test uses synthetic data and verifies all 40 ops pages.
 - **Last completed evaluation, before subsequent fixes:** 296/300 pilot (98.7%), 40/40 additional challenges, 336/340 overall (98.8%). Four missed re-attempts; zero unsafe mock writes recorded. No leaks detected by that run's prompt checks. The run used cached Groq interpretations after rate limiting. This is regression evidence, not a blind benchmark or a score for the latest commit.
