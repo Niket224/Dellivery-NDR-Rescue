@@ -33,19 +33,19 @@ export async function models(db, secret) {
   const outcomes = db.collection('outcomes');
   const timeline = db.collection('timelineEvents');
   const optOuts = db.collection('optOuts');
-  await Promise.all([
-    shipments.createIndex({tenant:1,awb:1},{unique:true}),
-    conversations.createIndex({tenant:1,awb:1,ndr_id:1},{unique:true}),
-    conversations.createIndex({tenant:1,ndr_id:1}),
-    conversations.createIndex({state:1,due:1}),
-    messages.createIndex({conversation:1,at:1}),
-    outcomes.createIndex({status:1,retryAt:1}),
-    outcomes.createIndex({conversation:1,status:1}),
-    timeline.createIndex({tenant:1,awb:1,at:1}),
-    optOuts.createIndex({tenant:1,phoneHash:1},{unique:true}),
-  ]);
   const policies=db.collection('brandPolicies');
-  await policies.createIndex({tenant:1,brand:1},{unique:true});
+  // One bounded createIndexes command per collection; preserve names and options.
+  const options={maxTimeMS:45000};
+  await Promise.all([
+    shipments.createIndexes([{key:{tenant:1,awb:1},unique:true}],options),
+    conversations.createIndexes([{key:{tenant:1,awb:1,ndr_id:1},unique:true},
+      {key:{tenant:1,ndr_id:1}},{key:{state:1,due:1}}],options),
+    messages.createIndexes([{key:{conversation:1,at:1}}],options),
+    outcomes.createIndexes([{key:{status:1,retryAt:1}},{key:{conversation:1,status:1}}],options),
+    timeline.createIndexes([{key:{tenant:1,awb:1,at:1}}],options),
+    optOuts.createIndexes([{key:{tenant:1,phoneHash:1},unique:true}],options),
+    policies.createIndexes([{key:{tenant:1,brand:1},unique:true}],options),
+  ]);
   function applyPolicy(c,policy) {
     c.tone=policy?.tone ?? 'standard';
     c.actions=policy?.actions;
@@ -54,12 +54,23 @@ export async function models(db, secret) {
     return c;
   }
   // Bring successful pre-console writes into the same reporting cohort.
-  const legacy=await conversations.find({state:'resolved',resolvedAt:{$exists:false}},{projection:{_id:1}}).toArray();
-  if (legacy.length) {
-    const done=await outcomes.find({conversation:{$in:legacy.map(c=>c._id)},status:'done',action:{$ne:'opt-out'}}).toArray();
-    if (done.length) await conversations.bulkWrite(done.map(o=>({updateOne:{
-      filter:{_id:o.conversation,resolvedAt:{$exists:false}},update:{$set:{resolvedAt:o.updatedAt,resolution:o.action}}
-    }})));
+  async function backfillResolutions() {
+    let last;
+    for (;;) {
+      const filter={state:'resolved',resolvedAt:{$exists:false}};
+      if (last!==undefined) filter._id={$gt:last};
+      const legacy=await conversations.find(filter,{projection:{_id:1},timeoutMS:15000})
+        .sort({_id:1}).limit(100).toArray();
+      if (!legacy.length) return;
+      last=legacy.at(-1)._id;
+      const done=await outcomes.find({conversation:{$in:legacy.map(c=>c._id)},status:'done',action:{$ne:'opt-out'}},
+        {projection:{conversation:1,updatedAt:1,action:1},timeoutMS:15000}).toArray();
+      if (done.length) await conversations.bulkWrite(done.map(o=>({updateOne:{
+        filter:{_id:o.conversation,state:'resolved',resolvedAt:{$exists:false}},
+        update:{$set:{resolvedAt:o.updatedAt,resolution:o.action}}
+      }})),{timeoutMS:15000});
+      if (legacy.length<100) return;
+    }
   }
   const transaction = fn => db.client.withSession(session =>
     session.withTransaction(() => fn({session}), {writeConcern:{w:'majority'}}));
@@ -200,7 +211,7 @@ export async function models(db, secret) {
       slot:c.draft?.action==='reattempt'?c.draft.payload.slot:undefined,
       day:c.draft?.action==='reattempt'?c.draft.payload.date:undefined};
   }
-  return { startPage,load,save,suppressed,demoView,
+  return { startPage,load,save,suppressed,demoView,backfillResolutions,
     refreshPolicy:async c=>applyPolicy(c,await policies.findOne({tenant:c.tenant,brand:c.brand})),
     tenant:key=>box.hash(key),
     async nextCheck(key,at) {

@@ -35,11 +35,11 @@ export async function demoRouter(db,store,service,{
   const box=vault(secret);
   const tenant=box.hash(key);
   await Promise.all([
-    pool.createIndex({tenant:1,awb:1},{unique:true}),
-    pool.createIndex({expires:1},{expireAfterSeconds:0}),
-    tickets.createIndex({tenant:1,awb:1},{unique:true}),
-    tickets.createIndex({tenant:1,owner:1,reason:1},{unique:true,partialFilterExpression:{active:true}}),
-    tickets.createIndex({expires:1},{expireAfterSeconds:0}),
+    pool.createIndexes([{key:{tenant:1,awb:1},unique:true},
+      {key:{expires:1},expireAfterSeconds:0}],{maxTimeMS:45000}),
+    tickets.createIndexes([{key:{tenant:1,awb:1},unique:true},
+      {key:{tenant:1,owner:1,reason:1},unique:true,partialFilterExpression:{active:true}},
+      {key:{expires:1},expireAfterSeconds:0}],{maxTimeMS:45000}),
   ]);
   router.use(limit(100,60000), (req,res,next)=>{
     res.set('Cache-Control','no-store');
